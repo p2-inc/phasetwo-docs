@@ -85,8 +85,10 @@ Step-up authentication and magic links are next. *(Coming soon.)*
 until a realm has a relay, and a broken one fails silently:
 
 1. [Configure SMTP so Keycloak can send email](/tutorials/authentication/smtp/)
-2. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
-3. [Email bombing and registration abuse](/docs/security/email-abuse/) — what the forms you
+2. [Keycloak XOAUTH2 email: Microsoft 365 and Gmail](/tutorials/admin/email-xoauth2/) — an
+   access token instead of a password, which Microsoft 365 is about to require
+3. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
+4. [Email bombing and registration abuse](/docs/security/email-abuse/) — what the forms you
    just enabled can be used for
 
 Customizing the email templates themselves is next. *(Coming soon.)*

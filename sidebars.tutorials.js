@@ -117,7 +117,11 @@ module.exports = {
       type: "category",
       label: "Realm administration",
       link: { type: "generated-index" },
-      items: ["admin/fine-grained-permissions-v2", "admin/realm-keys"],
+      items: [
+        "admin/fine-grained-permissions-v2",
+        "admin/realm-keys",
+        "admin/email-xoauth2",
+      ],
     },
     {
       type: "category",
