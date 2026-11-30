@@ -158,6 +158,7 @@ module.exports = {
       link: { type: "generated-index" },
       items: [
         "operations/kubernetes-operator",
+        "operations/reverse-proxy",
         "operations/config-as-code",
         "operations/backup-restore",
       ],

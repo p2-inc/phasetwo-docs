@@ -245,6 +245,9 @@ console and into a repository, and getting your data back out again:
    — moving a realm to another server, and proving it arrived
 6. [Back up and restore Keycloak](/tutorials/operations/backup-restore/) — why the export is
    not the backup, and the command for each of the four things that go missing
+7. [Configure Keycloak behind a reverse proxy](/tutorials/operations/reverse-proxy/) — the
+   four settings that decide whether the issuer, the admin console and the client IP survive
+   the hop
 
 Sizing, upgrades and observability build on the same track. *(Coming soon.)*
 
