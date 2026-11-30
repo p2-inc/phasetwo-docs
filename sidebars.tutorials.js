@@ -32,6 +32,7 @@ module.exports = {
       label: "Identity providers and federation",
       link: { type: "generated-index" },
       items: [
+        "identity-providers/social-login",
         "identity-providers/ldap",
         "identity-providers/attribute-mapping",
         "identity-providers/entra-id",
