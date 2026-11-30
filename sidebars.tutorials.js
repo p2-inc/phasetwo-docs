@@ -25,6 +25,7 @@ module.exports = {
         "securing-applications/validating-tokens",
         "securing-applications/spring-boot",
         "securing-applications/express-passport",
+        "securing-applications/gateway",
       ],
     },
     {

@@ -41,6 +41,9 @@ what order, or what breaks when you get it wrong. These tutorials are the other 
 3. [Spring Boot Keycloak authentication](/tutorials/securing-applications/spring-boot/)
 4. [Passport.js and Keycloak](/tutorials/securing-applications/express-passport/) — swap
    `passport-local` for Keycloak and migrate users as they log in
+5. [Keycloak and oauth2-proxy: secure an app with a gateway](/tutorials/securing-applications/gateway/)
+   — for the application that cannot speak OIDC at all, and what a header-injecting proxy
+   does and does not protect
 
 More framework-by-framework guides are next. *(Coming soon.)*
 
