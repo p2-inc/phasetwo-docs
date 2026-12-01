@@ -5,13 +5,30 @@ const path = require("path");
 // no Google tag at all and src/analytics.js pushes into an array nobody reads.
 const GTM_CONTAINER_ID = process.env.GTM_CONTAINER_ID || "";
 
-// Consent Mode defaults go in before the container loads. Every storage type starts
-// denied; src/theme/Layout updates it from the TermsFeed banner, and the 500ms wait
-// lets a returning visitor's stored choice land before the first hit.
+// Consent Mode defaults go in before the container loads; src/theme/Layout updates
+// them from the TermsFeed banner, and the 500ms wait lets a returning visitor's
+// stored choice land before the first hit.
+//
+// The defaults are regional. In the EEA, the UK and Switzerland, where analytics
+// cookies need opt-in, every storage type starts denied. Everywhere else analytics
+// starts granted and ad storage stays denied. A visitor who rejects tracking in the
+// banner is still set to denied, wherever they are.
+//
+// Do not collapse this back to one global "denied" default. That makes GA4 count
+// only visitors who click Accept, worldwide, and the counts drop from the day it
+// ships. That is what happened between #461 and this change.
+const CONSENT_OPT_IN_REGIONS = [
+  // EU member states
+  "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE",
+  "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
+  // rest of the EEA, then the UK and Switzerland
+  "IS", "LI", "NO", "GB", "CH",
+];
 const consentDefaultScript = [
   "window.dataLayer = window.dataLayer || [];",
   "function gtag(){dataLayer.push(arguments);}",
-  "gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied', wait_for_update: 500});",
+  `gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied', region: ${JSON.stringify(CONSENT_OPT_IN_REGIONS)}, wait_for_update: 500});`,
+  "gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'granted', wait_for_update: 500});",
 ].join("");
 
 // The standard GTM loader, verbatim apart from the container id.
@@ -40,9 +57,6 @@ module.exports = {
   url: "https://phasetwo.io",
   baseUrl: "/",
   favicon: "img/favicon.svg",
-  organizationName: "p2-inc",
-  projectName: "p2-inc.github.io",
-  deploymentBranch: "main",
   trailingSlash: true,
   // "throw", matching the default for onBrokenLinks. It was "log" because the
   // report was 519 false positives from <section id> anchors in src/pages/ that
@@ -120,9 +134,9 @@ module.exports = {
   ],
   themeConfig: {
     announcementBar: {
-      id: "mcp_authorization",
+      id: "keycloak_skills_plugin",
       content:
-        'New: <a href="/blog/instant-mcp-authorization-keycloak/">Instant MCP authorization using Keycloak</a> - Protect your MCP server with real login flows, scoped tokens, and zero custom auth code.',
+        'New: <a href="/docs/management-api/ai-agents/">Keycloak Skills</a> - the Phase Two plugin for Claude Code, Cursor and Codex. Fully manage your Keycloak from your coding agent.',
       backgroundColor: "#3fa1e3",
       textColor: "#fff",
       isCloseable: false,
@@ -1196,7 +1210,7 @@ module.exports = {
       exclusionPatterns: ["/landing/**"],
     },
     prism: {
-      additionalLanguages: ["java", "yaml"],
+      additionalLanguages: ["java", "yaml", "dart"],
     },
     mermaid: {
       options: {
@@ -1332,6 +1346,13 @@ module.exports = {
           // to the introduction, which is the first page of the docs sidebar --
           // the same section-root pattern as /articles -> /tutorials/ below.
           { from: "/docs", to: "/docs/introduction/" },
+          // These four Extensions API endpoints had no operationId, so their pages were
+          // named after their summaries. They now have operationIds (which the SDKs use
+          // as method names), and the generated pages are named after those.
+          { from: "/api/list-organizations-for-the-given-user", to: "/api/list-user-organizations/" },
+          { from: "/api/list-organization-roles-for-the-given-user-and-org", to: "/api/list-user-roles-in-organization/" },
+          { from: "/api/grant-a-user-organization-roles", to: "/api/grant-user-roles-in-organization/" },
+          { from: "/api/revoke-organization-roles-from-a-user", to: "/api/revoke-user-roles-in-organization/" },
           // The extension was renamed from SSO Tracer before launch; its privacy
           // policy had already been published at the old URL.
           { from: "/company/sso-tracer-privacy", to: "/company/login-tracer-privacy/" },

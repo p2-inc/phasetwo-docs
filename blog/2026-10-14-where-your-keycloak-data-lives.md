@@ -15,7 +15,7 @@ keywords:
   ]
 ---
 
-Here is where your Keycloak data lives with us. The Keycloak database, sessions, event store, backups and realm signing keys for an EU cluster run in AWS Frankfurt (`eu-central-1`), with backups in Ireland (`eu-west-1`), and are never replicated outside the EU. Three things of ours do run in the United States: the dashboard you sign in to, support tickets, and billing. You contract with Phase Two UK, Ltd, registered in England and Wales, company number 16815578. Our parent company, Phase Two, Inc., is incorporated in the United States, and our control plane runs there, so administrators outside the EU can reach your cluster in order to operate it. Under Chapter V of the GDPR that access is a restricted transfer, and we would rather write it down here than have you find it in a risk assessment.
+Here is where your Keycloak data lives with us. The Keycloak database, sessions, event store, backups and realm signing keys for an EU cluster run in AWS Frankfurt (`eu-central-1`), with backups in Ireland (`eu-west-1`), and are never replicated outside the EU. Three things of ours do run in the United States: the dashboard you sign in to, support tickets, and billing. You contract with Phase Two, Inc., which is incorporated in the United States, and our control plane runs there, so administrators outside the EU can reach your cluster in order to operate it. Under Chapter V of the GDPR that access is a restricted transfer, and we would rather write it down here than have you find it in a risk assessment.
 
 <!-- truncate -->
 
@@ -60,7 +60,7 @@ Two details are worth stopping on. The session and the event both carry an IP ad
 | Sessions and cache | Frankfurt `eu-central-1` | Phase Two operations staff, including staff outside the EU | No |
 | Event store, login and admin events | Frankfurt `eu-central-1` | Phase Two operations staff, including staff outside the EU | No |
 | Backups | Ireland `eu-west-1` | Phase Two operations staff, including staff outside the EU | No |
-| Realm signing keys | Frankfurt, AWS KMS | Phase Two operations staff | No |
+| Realm signing keys | Frankfurt, in the Keycloak database | Phase Two operations staff | No |
 | Cluster logs and metrics | Frankfurt `eu-central-1` | Phase Two engineering, including staff outside the EU | No |
 | Dashboard account metadata | United States | Phase Two staff | **Yes** |
 | Support tickets and attachments | United States | Phase Two support staff | **Yes** |
@@ -78,17 +78,17 @@ Remote access to EU-stored data from a third country is itself a restricted tran
 
 ## Who you contract with, and what that does not buy you
 
-Phase Two UK, Ltd is the contracting party for customers in the EU and the UK. The European Commission renewed its adequacy decision for the United Kingdom on 19 December 2025, valid until 27 December 2031, so an EU-to-UK transfer needs no additional safeguard.
+Phase Two, Inc. is the contracting party and processor, under a data processing agreement that incorporates the EU Standard Contractual Clauses. Customers that require a UK contracting entity may contract with Phase Two UK, Ltd on request.
 
-What the UK entity does not buy you is immunity. Phase Two, Inc. is incorporated in the United States, and under the US CLOUD Act a provider subject to US jurisdiction can be compelled to disclose data in its "possession, custody, or control" wherever that data is stored. We do not claim to sit outside that. What we can tell you is what we do with a request, published on our [government requests](/company/government-requests/) page: route it to one place, challenge what is overbroad, redirect it to you where we can, notify you unless prohibited, disclose the minimum, and publish the count. To date that count is zero.
+What an EU region does not buy you is immunity. Because Phase Two, Inc. is incorporated in the United States, under the US CLOUD Act a provider subject to US jurisdiction can be compelled to disclose data in its "possession, custody, or control" wherever that data is stored. We do not claim to sit outside that. What we can tell you is what we do with a request, published on our [government requests](/company/government-requests/) page: route it to one place, challenge what is overbroad, redirect it to you where we can, notify you unless prohibited, disclose the minimum, and publish the count. To date that count is zero.
 
 ## What we do not claim
 
 - We do not describe ourselves as sovereign, and we will not hold SecNumCloud qualification: it requires European ownership a US-parented company cannot satisfy.
-- We do not offer bring-your-own-key on hosted clusters. Realm signing keys for EU clusters sit in Frankfurt and do not leave the EU, but they are our keys in our KMS.
+- We do not offer bring-your-own-key on hosted clusters. Realm signing keys for EU clusters sit in Frankfurt and do not leave the EU, but they are held by us, not by you.
 - We are not certified under the EU-US Data Privacy Framework and do not rely on it as a transfer mechanism.
 - Support is in English only.
-- Our contractual breach notification window is 48 to 72 hours. NIS2 gives you 24 hours for an early warning, so raise this during contracting rather than discovering the gap during an incident.
+- Our contractual breach notification window is 72 hours. NIS2 gives you 24 hours for an early warning, so raise this during contracting rather than discovering the gap during an incident.
 
 ## Checking it, and leaving
 

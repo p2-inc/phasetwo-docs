@@ -39,6 +39,11 @@ what order, or what breaks when you get it wrong. These tutorials are the other 
 1. [Get a Keycloak token and read every claim](/tutorials/getting-started/your-first-token/)
 2. [Validating Keycloak tokens in any backend](/tutorials/securing-applications/validating-tokens/)
 3. [Spring Boot Keycloak authentication](/tutorials/securing-applications/spring-boot/)
+4. [Passport.js and Keycloak](/tutorials/securing-applications/express-passport/) — swap
+   `passport-local` for Keycloak and migrate users as they log in
+5. [Keycloak and oauth2-proxy: secure an app with a gateway](/tutorials/securing-applications/gateway/)
+   — for the application that cannot speak OIDC at all, and what a header-injecting proxy
+   does and does not protect
 
 More framework-by-framework guides are next. *(Coming soon.)*
 
@@ -80,8 +85,10 @@ Step-up authentication and magic links are next. *(Coming soon.)*
 until a realm has a relay, and a broken one fails silently:
 
 1. [Configure SMTP so Keycloak can send email](/tutorials/authentication/smtp/)
-2. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
-3. [Email bombing and registration abuse](/docs/security/email-abuse/) — what the forms you
+2. [Keycloak XOAUTH2 email: Microsoft 365 and Gmail](/tutorials/admin/email-xoauth2/) — an
+   access token instead of a password, which Microsoft 365 is about to require
+3. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
+4. [Email bombing and registration abuse](/docs/security/email-abuse/) — what the forms you
    just enabled can be used for
 
 Customizing the email templates themselves is next. *(Coming soon.)*
@@ -95,6 +102,8 @@ Customizing the email templates themselves is next. *(Coming soon.)*
 5. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
    how a claim gets into a token in the first place
 6. [Keycloak session and token timeouts, explained](/tutorials/sessions/timeouts/)
+7. [Keycloak logout: back-channel, front-channel, RP-initiated](/tutorials/sessions/oidc-logout/) —
+   ending a session on purpose, and getting every application to notice
 
 Paste a token into our free [JWT decoder](/tools/jwt-decoder/) while you read.
 
@@ -120,22 +129,23 @@ protocols:
 4. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
    getting directory attributes into the token
 
-Social login, external IdP brokering and SAML federation build on the same track.
-*(Coming soon.)*
+[Social login with Google, GitHub and Apple](/tutorials/identity-providers/social-login/)
+builds on the same track. SAML federation is still to come. *(Coming soon.)*
 
 **Federating an external identity provider** — what crosses the boundary from their IdP
 into your realm, and what silently does not:
 
-1. [Keycloak identity provider mappers: map external IdP claims](/tutorials/identity-providers/attribute-mapping/)
-2. [Connect Microsoft Entra ID as a Keycloak identity provider](/tutorials/identity-providers/entra-id/) —
+1. [Add Google, GitHub and Apple social login](/tutorials/identity-providers/social-login/) —
+   the two that are built in, the one that is not, and the Apple secret that expires
+2. [Keycloak identity provider mappers: map external IdP claims](/tutorials/identity-providers/attribute-mapping/)
+3. [Connect Microsoft Entra ID as a Keycloak identity provider](/tutorials/identity-providers/entra-id/) —
    OIDC and SAML, and the tenant authority that breaks the login on the way back
-3. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
+4. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
    the second hop, from the local user record into your application's token
-4. [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — the rule that
+5. [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — the rule that
    decides whether an imported attribute is kept at all
 
-Social login and Okta connections build on the same mappers.
-*(Coming soon.)*
+Okta connections build on the same mappers. *(Coming soon.)*
 
 **Provisioning users from an identity provider** — SSO gets people in; provisioning keeps the
 account list honest:
@@ -172,7 +182,9 @@ giving them the realm:
 3. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/) — how to
    grant that scoped role, and everything else, from a script
 
-Realm keys and auditing build on the same track. *(Coming soon.)*
+Realm key rotation and what to do when a key leaks is
+[the key compromise runbook](/tutorials/admin/realm-keys/). Auditing builds on the same
+track. *(Coming soon.)*
 
 **Authorizing AI agents and MCP servers** — the tokens an agent presents, and what your
 server has to check before trusting one:
@@ -194,6 +206,8 @@ is the next step:
    the first provider most people need, and the delivery problem it hands you
 5. [Keycloak User Storage SPI: read-only lookup](/tutorials/extending/user-storage-readonly/)
    — a real provider, federating an external user store
+6. [Keycloak User Storage SPI: writes, queries, caching](/tutorials/extending/user-storage-advanced/)
+   — the same provider made searchable and writable, and what each capability costs
 
 Custom authenticators and REST endpoints build on the same packaging.
 *(Coming soon.)*
@@ -215,11 +229,30 @@ leave:
 1. [Export a Keycloak realm, users, and credentials](/tutorials/data-protection/exit-export/)
 2. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
 3. [Keycloak event retention: expiration settings for GDPR](/tutorials/data-protection/event-retention/)
-4. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/)
+4. [Back up and restore Keycloak](/tutorials/operations/backup-restore/)
+5. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/)
 
 Realm key management builds on the same track. *(Coming soon.)*
 
-**Running Keycloak in production** — sizing, backups, upgrades, observability. *(Coming soon.)*
+**Running Keycloak in production** — getting it deployed, getting the realm out of the admin
+console and into a repository, and getting your data back out again:
+
+1. [Run Keycloak locally in 5 minutes](/tutorials/getting-started/run-keycloak-locally/) —
+   dev mode, and why it is not a starting point for production
+2. [Deploy Keycloak on Kubernetes with the Operator](/tutorials/operations/kubernetes-operator/)
+   — the custom resource, what it generates, and the five ways it fails quietly
+3. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/)
+4. [Keycloak configuration as code with Terraform](/tutorials/operations/config-as-code/) —
+   the provider, realm JSON import, and which of the two destroys your users
+5. [Export a Keycloak realm, users, and credentials](/tutorials/data-protection/exit-export/)
+   — moving a realm to another server, and proving it arrived
+6. [Back up and restore Keycloak](/tutorials/operations/backup-restore/) — why the export is
+   not the backup, and the command for each of the four things that go missing
+7. [Configure Keycloak behind a reverse proxy](/tutorials/operations/reverse-proxy/) — the
+   four settings that decide whether the issuer, the admin console and the client IP survive
+   the hop
+
+Sizing, upgrades and observability build on the same track. *(Coming soon.)*
 
 ## A note on scope
 

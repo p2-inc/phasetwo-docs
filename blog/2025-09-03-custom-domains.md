@@ -1,5 +1,6 @@
 ---
 title: Custom domains on Phase Two Paid Plans
+description: "Custom domains for Keycloak are now self-serve in the Phase Two Dashboard on paid plans, so users sign in on your own domain. Setup steps are in the docs."
 slug: custom-domains
 date: 2025-09-03
 authors: [jpatzer]

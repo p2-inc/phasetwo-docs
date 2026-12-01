@@ -16,3 +16,31 @@
   margin: 0.6rem 0 0;
   font-size: 0.9rem;
 }
+
+.trial {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0.85rem 0 0;
+  font-size: 0.9rem;
+}
+
+.primary {
+  display: inline-block;
+  padding: 0.4rem 0.95rem;
+  border-radius: var(--ifm-global-radius);
+  background: var(--ifm-color-primary);
+  color: var(--ifm-color-white);
+  font-weight: 600;
+}
+
+.primary:hover {
+  background: var(--ifm-color-primary-dark);
+  color: var(--ifm-color-white);
+  text-decoration: none;
+}
+
+.price {
+  color: var(--ifm-color-emphasis-700);
+}

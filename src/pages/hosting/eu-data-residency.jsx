@@ -42,9 +42,9 @@ const DATA_MAP = [
     leaves: "Never replicated outside the EU",
   },
   {
-    data: "Encryption keys for realm signing",
+    data: "Realm signing keys",
     stored: "Frankfurt (eu-central-1)",
-    provider: "AWS KMS, Germany",
+    provider: "Keycloak database, CockroachDB Cloud, Germany",
     access: "Phase Two operations staff",
     leaves: "Never replicated outside the EU",
   },
@@ -85,19 +85,19 @@ const FAQS = [
   },
   {
     q: "Are you subject to the US CLOUD Act?",
-    a: "Our parent company is incorporated in the United States, so we cannot claim immunity from United States legal process, and you should be sceptical of any vendor with a United States or United Kingdom parent that does. Under the CLOUD Act a provider subject to United States jurisdiction can be compelled to disclose data in its possession, custody, or control wherever that data is stored. What we can tell you is what we would do about it, which is on our government requests page, and that we have never received such a request.",
+    a: "Phase Two, Inc., the company you contract with, is incorporated in the United States, so we cannot claim immunity from United States legal process, and you should be sceptical of any vendor with a United States or United Kingdom parent that does. Under the CLOUD Act a provider subject to United States jurisdiction can be compelled to disclose data in its possession, custody, or control wherever that data is stored. What we can tell you is what we would do about it, which is on our government requests page, and that we have never received such a request.",
   },
   {
     q: "Can staff outside the EU access my data?",
-    a: "Yes. Our control plane runs in the United States and our engineering team is distributed globally, so administrators outside the EU can reach your cluster in order to operate it. Access is limited to named roles and is logged internally. We disclose this because it is the part most vendors leave out.",
+    a: "Yes. Our control plane runs in the United States and our team works remotely from the United States and Europe, so administrators outside the EU can reach your cluster in order to operate it. Access is granted individually, goes through zero-trust network access with single sign-on and multi-factor authentication, and is logged. We disclose this because it is the part most vendors leave out.",
   },
   {
     q: "Is remote administrative access a transfer under the GDPR?",
     a: "Yes. Remote access to EU-stored data from outside the EU is a restricted transfer under Chapter V of the GDPR, not an exception to it. It is covered in our data processing agreement rather than left unsaid.",
   },
   {
-    q: "Why do I contract with a UK company?",
-    a: "Phase Two UK, Ltd is our European operating company and the contracting party for customers in the European Union and the United Kingdom. The European Commission renewed its adequacy decision for the United Kingdom on 19 December 2025, valid until 27 December 2031, so transfers from the EU to the United Kingdom need no additional safeguard.",
+    q: "Which company do I contract with?",
+    a: "Phase Two, Inc., the company that operates the service, under a GDPR Article 28 data processing agreement that incorporates the EU Standard Contractual Clauses. Customers that require a UK contracting entity may contract with Phase Two UK, Ltd on request.",
   },
   {
     q: "Can I choose Ireland as my primary region?",
@@ -150,7 +150,7 @@ export default function EuDataResidency() {
   return (
     <Layout
       title="EU Data Residency for Managed Keycloak"
-      description="Managed Keycloak hosted in Frankfurt with backups in Ireland, contracted through our UK company under a GDPR Article 28 agreement. Where every class of your data lives, and who can reach it."
+      description="Managed Keycloak hosted in Frankfurt with backups in Ireland, contracted with Phase Two, Inc. under a GDPR Article 28 agreement. Where every class of your data lives, and who can reach it."
     >
       <Head>
         <meta
@@ -176,7 +176,7 @@ export default function EuDataResidency() {
                 <h1 className="text-white">Your identity data stays in the EU</h1>
                 <p className="text--body-large mt-6 text-gray-300">
                   Every EU cluster runs in Frankfurt with backups in Ireland. You
-                  contract with Phase Two UK, Ltd under English law. Your users,
+                  contract with Phase Two, Inc. under a GDPR Article 28 agreement. Your users,
                   credentials and events are never replicated outside the EU — and
                   the administrative access that reaches them from outside the EU is
                   described on this page rather than left out of it.
@@ -214,18 +214,17 @@ export default function EuDataResidency() {
               <ul className="mt-6 space-y-3 text-gray-300">
                 <li>
                   <strong className="text-white">
-                    Phase Two UK, Ltd is the contracting party
-                  </strong>{" "}
-                  for customers in the European Union and the United Kingdom.
-                  Registered in England and Wales, company number 16815578,
-                  registered office 2 Leman Street, London E1W 9US.
-                </li>
-                <li>
-                  <strong className="text-white">
-                    Phase Two, Inc. is the parent company
+                    Phase Two, Inc. is the contracting party
                   </strong>
                   , incorporated in the United States and based in Seattle. We are a
                   remote team distributed across several countries.
+                </li>
+                <li>
+                  <strong className="text-white">
+                    A UK contracting entity is available on request.
+                  </strong>{" "}
+                  Phase Two UK, Ltd, registered in England and Wales, company number
+                  16815578, registered office 2 Leman Street, London E1W 9US.
                 </li>
                 <li>
                   <strong className="text-white">
@@ -233,13 +232,6 @@ export default function EuDataResidency() {
                   </strong>{" "}
                   — Frankfurt for everything, Ireland for backups — on infrastructure
                   operated by AWS in Germany and Ireland.
-                </li>
-                <li>
-                  <strong className="text-white">
-                    EU to UK transfers need no extra safeguard.
-                  </strong>{" "}
-                  The European Commission renewed its adequacy decision for the
-                  United Kingdom on 19 December 2025, valid until 27 December 2031.
                 </li>
               </ul>
             </div>
@@ -312,7 +304,7 @@ export default function EuDataResidency() {
               </p>
               <p className="mt-4 text-gray-300">
                 <strong className="text-white">
-                  Our parent company is incorporated in the United States.
+                  Phase Two, Inc. is incorporated in the United States.
                 </strong>{" "}
                 Under the US CLOUD Act a provider subject to United States
                 jurisdiction can be compelled to disclose data in its
@@ -320,18 +312,18 @@ export default function EuDataResidency() {
                 stored. We therefore do not claim immunity from United States legal
                 process, and we would encourage you to read any vendor who does
                 claim it with some care — a European region does not by itself change
-                where a parent company is incorporated.
+                where the provider is incorporated.
               </p>
               <p className="mt-4 text-gray-300">
                 <strong className="text-white">
-                  Our control plane runs in the United States, and our engineers are
-                  distributed globally.
+                  Our control plane runs in the United States, and our team works
+                  remotely from the United States and Europe.
                 </strong>{" "}
                 Administering your cluster — provisioning it, upgrading it, restoring
                 it, responding at three in the morning — means reaching it, and some
                 of the people doing that are outside the EU. Under Chapter V of the
                 GDPR that access is a restricted transfer, not a gap in one. It is
-                limited to named roles, logged internally, and covered in the{" "}
+                granted individually, logged, and covered in the{" "}
                 <Link to="/company/data-processing/" className="ilink">
                   data processing agreement
                 </Link>
@@ -359,16 +351,17 @@ export default function EuDataResidency() {
             <div className="mx-auto max-w-[var(--content-width-narrow)]">
               <h2 className="text-white">Keys and access control</h2>
               <p className="mt-6 text-gray-300">
-                Realm signing keys for EU clusters are held in AWS KMS in the
-                Frankfurt region and do not leave the EU. To be precise about
-                something the industry is often vague about: these are our keys held
-                in our key management service, not customer-held keys. We do not
+                Realm signing keys for EU clusters are stored with the realm in its
+                database in Frankfurt and do not leave the EU. To be precise about
+                something the industry is often vague about: data at rest is
+                encrypted with provider-managed keys, not customer-held keys. We do not
                 offer bring-your-own-key on hosted clusters today, and we would
                 rather say that than imply otherwise.
               </p>
               <p className="mt-4 text-gray-300">
-                Administrative access to clusters is restricted to named operations
-                roles and logged internally. Those logs are part of what our SOC 2
+                Administrative access to clusters is granted individually, goes
+                through zero-trust network access with single sign-on and
+                multi-factor authentication, and is logged. Those logs are part of what our SOC 2
                 Type II audit examines; they are not currently exposed to customers,
                 which is a limitation we would like to remove.
               </p>
@@ -398,7 +391,7 @@ export default function EuDataResidency() {
                 scope for either, you will need contractual terms from your identity
                 provider covering incident notification, audit and access rights,
                 subcontracting and an exit plan. We sign those. Our contractual
-                incident notification window is 48 to 72 hours, which is worth
+                incident notification window is 72 hours, which is worth
                 knowing precisely: NIS2 gives you 24 hours for an early warning, so
                 if your own clock depends on ours, tell us during contracting and we
                 will discuss what is achievable for your deployment.
@@ -426,7 +419,7 @@ export default function EuDataResidency() {
                 >
                   Trust Center
                 </a>
-                , along with penetration test summaries.
+                .
               </p>
             </div>
           </div>

@@ -1,5 +1,6 @@
 ---
 title: Shadcn Keycloak Theme Starter with Tailwind CSS
+description: "A shadcn Keycloak theme starter built on Keycloakify, Tailwind CSS and Radix UI: a component-based foundation for a custom Keycloak login theme. Open source."
 slug: shadcn-keycloak-theme
 date: 2025-08-11
 authors: [jpatzer]

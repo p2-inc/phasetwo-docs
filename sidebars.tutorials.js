@@ -24,6 +24,8 @@ module.exports = {
       items: [
         "securing-applications/validating-tokens",
         "securing-applications/spring-boot",
+        "securing-applications/express-passport",
+        "securing-applications/gateway",
       ],
     },
     {
@@ -31,6 +33,7 @@ module.exports = {
       label: "Identity providers and federation",
       link: { type: "generated-index" },
       items: [
+        "identity-providers/social-login",
         "identity-providers/ldap",
         "identity-providers/attribute-mapping",
         "identity-providers/entra-id",
@@ -87,7 +90,7 @@ module.exports = {
       type: "category",
       label: "Sessions and tokens",
       link: { type: "generated-index" },
-      items: ["sessions/timeouts"],
+      items: ["sessions/timeouts", "sessions/oidc-logout"],
     },
     {
       type: "category",
@@ -115,7 +118,11 @@ module.exports = {
       type: "category",
       label: "Realm administration",
       link: { type: "generated-index" },
-      items: ["admin/fine-grained-permissions-v2"],
+      items: [
+        "admin/fine-grained-permissions-v2",
+        "admin/realm-keys",
+        "admin/email-xoauth2",
+      ],
     },
     {
       type: "category",
@@ -141,6 +148,7 @@ module.exports = {
         "extending/first-spi",
         "extending/event-listener",
         "extending/user-storage-readonly",
+        "extending/user-storage-advanced",
       ],
     },
     {
@@ -148,6 +156,17 @@ module.exports = {
       label: "Customization",
       link: { type: "generated-index" },
       items: ["customization/login-theme"],
+    },
+    {
+      type: "category",
+      label: "Operations",
+      link: { type: "generated-index" },
+      items: [
+        "operations/kubernetes-operator",
+        "operations/reverse-proxy",
+        "operations/config-as-code",
+        "operations/backup-restore",
+      ],
     },
   ],
 };

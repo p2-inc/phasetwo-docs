@@ -43,7 +43,12 @@ info:
     | Java (and other JVM langs) | https://github.com/p2-inc/phasetwo-java |
     | JavaScript/TypeScript | https://github.com/p2-inc/phasetwo-js |
     | Python | https://github.com/p2-inc/phasetwo-python |
-  version: "v1"
+    | Go | https://github.com/p2-inc/phasetwo-go |
+
+    See [SDKs](https://phasetwo.io/docs/api/sdks/) for installation and examples.
+  # The Phase Two API version (semver). The SDKs share it: every SDK release 0.X.*
+  # implements API 0.X. Bump the minor in any PR that changes the API; CI checks this.
+  version: "0.3.0"
 servers:
   - url: "{baseUrl}/realms"
     variables:
@@ -146,6 +151,50 @@ components:
           type: string
         sync_mode:
           type: string
+    IdpInitiatedClientRepresentation:
+      type: object
+      description: SAML client that receives IdP-initiated logins brokered through an identity provider of this organization and sends the user on to the target application.
+      required:
+        - protocol
+        - clientId
+      properties:
+        protocol:
+          type: string
+          enum:
+            - saml
+        clientId:
+          type: string
+          description: Must start with `idp-initiated-`. By convention `idp-initiated-{alias}`, where `{alias}` is the identity provider alias.
+          example: idp-initiated-generic-saml-a1b2c3
+        name:
+          type: string
+        description:
+          type: string
+        attributes:
+          type: object
+          description: String values only, including booleans ("true"/"false").
+          properties:
+            saml_idp_initiated_sso_url_name:
+              type: string
+              description: Must equal `clientId`. The identity provider posts to `/realms/{realm}/broker/{alias}/endpoint/clients/{value}`.
+            saml_idp_initiated_sso_relay_state:
+              type: string
+              description: RelayState sent to the target application.
+            saml.force.post.binding:
+              type: string
+              enum:
+                - "true"
+                - "false"
+              description: Send the response to the target application with the POST binding.
+            saml_assertion_consumer_url_redirect:
+              type: string
+              description: Where to send the user after login. For an OIDC application, its home page; for a SAML application using the Redirect binding, its ACS URL.
+            saml_assertion_consumer_url_post:
+              type: string
+              description: ACS URL of a SAML application using the POST binding.
+            phasetwo.idp-initiated.alias:
+              type: string
+              description: Alias of the identity provider this client is paired with.
     RealmAttributeRepresentation:
       type: object
       properties:
@@ -338,6 +387,7 @@ components:
           type: string
         not-before-policy:
           type: integer
+          format: int64
         session_state:
           type: string
         scope:
@@ -420,6 +470,7 @@ components:
           type: string
         createdAt:
           type: string
+          description: Creation time in UTC, to the minute (`yyyy-MM-ddTHH:mmZ`, e.g. `2026-01-31T09:15Z`).
         email:
           type: string
         inviterId:
@@ -527,11 +578,10 @@ components:
           type: string
         time:
           type: integer
+          format: int64
         realmId:
           type: string
         realmName:
-          type: string
-        organizationId:
           type: string
         type:
           type: string
@@ -543,6 +593,10 @@ components:
           type: string
         resourceType:
           type: string
+        resourceId:
+          type: string
+          readOnly: true
+          description: Id of the affected resource (set by the server).
         error:
           type: string
         authDetails:
@@ -592,10 +646,12 @@ components:
           type: integer
         status_message:
           type: string
-        retried:
+        retries:
           type: integer
         sent_at:
-          type: string
+          type: integer
+          format: int64
+          description: When the send was attempted, in milliseconds since the epoch.
         event_id:
           type: string
         keycloak_event_type:
@@ -1335,7 +1391,6 @@ paths:
         style: simple
     get:
       tags:
-        - Organization
         - Organization Domains
       summary: Get details for all domains owned by an organization
       operationId: getOrganizationDomains
@@ -1373,7 +1428,6 @@ paths:
         style: simple
     get:
       tags:
-        - Organization
         - Organization Domains
       summary: Get details for a domain owned by an organization
       operationId: getOrganizationDomain
@@ -1442,7 +1496,6 @@ paths:
     get:
       tags:
         - Organization Memberships
-        - Users
       summary: Check if a user is a member of an organization
       operationId: checkOrganizationMembership
       responses:
@@ -1451,13 +1504,17 @@ paths:
     put:
       tags:
         - Organization Memberships
-        - Users
       summary: Add an organization member
       operationId: addOrganizationMember
       description: Add the specified user to the specified organization as a member
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
     delete:
       tags:
         - Organization Memberships
@@ -1557,7 +1614,7 @@ paths:
         style: simple
     post:
       tags:
-        - Organization Invitation
+        - Organization Invitations
       summary: Create an invitation to an organization
       description: Create an invitation to join the specified organization. Requires a user to register with the application (if they don't already have an account) before they can accept the invitation. Acceptance happens during login via a required action.
       operationId: addOrganizationInvitation
@@ -1570,11 +1627,16 @@ paths:
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
         409:
           description: invitation already exists
     get:
       tags:
-        - Organization Invitation
+        - Organization Invitations
       summary: Get organization invitations
       operationId: getOrganizationInvitations
       description: Get a paginated list of invitations to an organization, using an optional search query for email address.
@@ -1624,7 +1686,7 @@ paths:
         style: simple
     get:
       tags:
-        - Organization Invitation
+        - Organization Invitations
       summary: Get organization invitation count
       operationId: getOrganizationInvitationCount
       description: Get a count of invitations to an organization
@@ -1661,7 +1723,7 @@ paths:
         style: simple
     get:
       tags:
-        - Organization Invitation
+        - Organization Invitations
       summary: Get organization invitation by ID
       operationId: getOrganizationInvitationById
       description: Get an invitation to an organization by its uuid.
@@ -1674,7 +1736,7 @@ paths:
                 $ref: "#/components/schemas/InvitationRepresentation"
     delete:
       tags:
-        - Organization Invitation
+        - Organization Invitations
       summary: Remove a pending invitation
       operationId: removeOrganizationInvitation
       responses:
@@ -1705,7 +1767,7 @@ paths:
         style: simple
     put:
       tags:
-        - Organization Invitation
+        - Organization Invitations
       summary: Resend an Organization Invitation
       operationId: resendOrganizationInvitation
       description: Resend the email for an existing Organization Invitation
@@ -1756,6 +1818,11 @@ paths:
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
     put:
       tags:
         - Organization Roles
@@ -1928,7 +1995,6 @@ paths:
     get:
       tags:
         - Organization Roles
-        - Users
       summary: Check if a user has an organization role
       operationId: checkUserOrganizationRole
       responses:
@@ -1937,17 +2003,20 @@ paths:
     put:
       tags:
         - Organization Roles
-        - Users
       summary: Grant a user an organization role
       operationId: grantUserOrganizationRole
       description: Grant the specified user to the specified organization role
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
     delete:
       tags:
         - Organization Roles
-        - Users
       summary: Revoke an organization role from a user
       operationId: revokeUserOrganizationRole
       description: Revoke the specified organization role from the specified user
@@ -2029,6 +2098,54 @@ paths:
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
+  /{realm}/orgs/{orgId}/idps/clients:
+    parameters:
+      - in: path
+        name: realm
+        description: realm name (not id!)
+        required: true
+        schema:
+          type: string
+        style: simple
+      - in: path
+        name: orgId
+        description: organization id
+        required: true
+        schema:
+          type: string
+        style: simple
+    post:
+      tags:
+        - Identity Providers
+      summary: Create the client for IdP-initiated login through this organization's identity provider
+      description: Creates a SAML client that accepts IdP-initiated logins brokered through an identity provider of this organization. Create the client before the identity provider it is paired with.
+      operationId: createIdpInitiatedClient
+      requestBody:
+        description: JSON body
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdpInitiatedClientRepresentation"
+        required: true
+      responses:
+        201:
+          description: success
+          headers:
+            Location:
+              description: URL of the created client
+              schema:
+                type: string
+        400:
+          description: invalid client representation
+        401:
+          description: not authorized to manage identity providers for this organization
+        409:
+          description: a client with the same clientId already exists
   /{realm}/orgs/{orgId}/idps/link:
     parameters:
       - in: path
@@ -2060,6 +2177,11 @@ paths:
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
   /{realm}/orgs/{orgId}/idps/{alias}/unlink:
     parameters:
       - in: path
@@ -2199,6 +2321,11 @@ paths:
       responses:
         201:
           description: success
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
   /{realm}/orgs/{orgId}/idps/{alias}/mappers/{id}:
     parameters:
       - in: path
@@ -2397,6 +2524,7 @@ paths:
       tags:
         - Users
       summary: List organizations for the given user
+      operationId: listUserOrganizations
       responses:
         200:
           description: success
@@ -2432,8 +2560,8 @@ paths:
     get:
       tags:
         - Users
-        - Organization Roles
       summary: List organization roles for the given user and org
+      operationId: listUserRolesInOrganization
       responses:
         200:
           description: success
@@ -2446,8 +2574,8 @@ paths:
     put:
       tags:
         - Users
-        - Organization Roles
       summary: Grant a user organization roles
+      operationId: grantUserRolesInOrganization
       requestBody:
         content:
           application/json:
@@ -2468,8 +2596,8 @@ paths:
     patch:
       tags:
         - Users
-        - Organization Roles
       summary: Revoke organization roles from a user
+      operationId: revokeUserRolesInOrganization
       requestBody:
         content:
           application/json:
@@ -2618,6 +2746,11 @@ paths:
       responses:
         201:
           description: Attribute created
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
         400:
           description: Malformed attribute
   /{realm}/attributes/{attributeKey}:
@@ -2728,6 +2861,11 @@ paths:
       responses:
         201:
           description: Webhook created
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URI of the new resource.
         400:
           description: Malformed webhook
   /{realm}/webhooks/count:

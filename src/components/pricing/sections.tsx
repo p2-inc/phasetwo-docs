@@ -559,7 +559,7 @@ const Sections: {
       {
         name: "Management API",
         description:
-          "The control-plane REST API behind the console: create clusters and realms, attach custom domains, upload extensions, restrict access by IP, pull logs. Authenticated with an organization API secret and the client credentials grant. Experimental.",
+          "The control-plane REST API behind the console: create clusters and realms, attach custom domains, upload extensions, restrict access by IP, pull logs. Authenticated with an organization API secret and the client credentials grant.",
         links: [
           {
             href: "/docs/management-api/",
@@ -577,7 +577,7 @@ const Sections: {
       {
         name: "Terraform provider",
         description:
-          "Manage the same resources declaratively with the p2-inc/phasetwo Terraform provider. Experimental — point it at test or staging environments while it is at 0.x.",
+          "Manage the same resources declaratively with the p2-inc/phasetwo Terraform provider.",
         links: [
           {
             href: "https://registry.terraform.io/providers/p2-inc/phasetwo",
@@ -710,7 +710,7 @@ const Sections: {
       {
         name: "Telemetry Export",
         description:
-          "Stream your cluster's Keycloak logs and authentication events to your own observability system over OTLP, self-serve from Logs → Export. Experimental.",
+          "Stream your cluster's Keycloak logs and authentication events to your own observability system over OTLP, self-serve from Logs → Export.",
         links: [
           {
             href: "/docs/self-service/telemetry-export",

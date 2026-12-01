@@ -1,0 +1,92 @@
+---
+# Built from content-marketing updates/2026-11/ (generated.mdx + page.toml). Edit there, not here: the sync rebuilds this file.
+id: "2026-11"
+title: "Phase Two: November 2026"
+description: "Keycloak 26.8.2 fixed 33 CVEs including a critical SAML bypass, Java4Shell put a pre-auth RCE under the JVM, and Phase Two shipped SIEM export and KMS keys."
+keywords:
+  - keycloak news november 2026
+  - keycloak 26.8.2 cve
+  - java4shell keycloak
+  - phase two release notes
+covers_from: "2026-10-30T09:15:30Z"
+covers_through: "2026-11-29T09:11:54Z"
+---
+
+# Phase Two: November 2026
+
+Phase Two shipped thirty-eight extension releases this month: webhooks that post Keycloak
+events straight into Microsoft Sentinel, Datadog and Google SecOps, a KMS realm key provider
+that keeps signing keys out of the database, Cloudflare Turnstile on the login pages, and a
+rebuilt IdP wizard. We also published native login for iOS and Android, and Login Tracer, a
+free SAML and OIDC debugger for Chrome DevTools.
+
+Two things need acting on. Java4Shell (CVE-2026-114938) is an unauthenticated remote code
+execution in OpenJDK's Base64 decoder, and Keycloak is first on the researchers'
+list: if you run Keycloak on x86-64 with an Intel Ice Lake or AMD Zen 4
+or newer CPU, add `-XX:-UseBASE64Intrinsics` today, then move to a patched JDK. Keycloak
+26.8.2 carries 33 CVEs of its own, one a critical unauthenticated SAML signature bypass.
+
+## Official Keycloak
+
+- **🔐 Keycloak 26.8.2**: 33 CVEs, one a critical unauthenticated SAML signature bypass, and
+  the 26.6.9 and 26.4.18 backports leave that one out. Upgrade now if you use SAML.
+  ([our write-up](/blog/keycloak-2682-released/))
+
+## Phase Two open source releases
+
+- **🏛️ Organizations v0.200**: a security fix stops an organization's identity provider
+  creating accounts outside its own domain at first broker login, with DPoP validation on
+  the org admin endpoints and tighter role checks on invitations.
+  ([docs](/extensions/organizations/))
+- **🪝 Events and webhooks v0.70**: a webhook payload formatter SPI, with Microsoft Sentinel,
+  Datadog and Google SecOps formats built on it. ([docs](/extensions/events/))
+- **🎨 Themes v0.97**: Cloudflare Turnstile on the phasetwo-ui login and register pages, an
+  org-role picker in the invite modal, and exact indexed user search.
+  ([docs](/extensions/themes/))
+- **🧙 IdP wizard v0.65**: wizard v2 is now the default, with IdP-initiated SAML wizards for
+  Entra ID, PingOne and Okta, and generic SAML and OIDC. ([docs](/extensions/idp-wizard/))
+- **🔑 KMS key provider v0.6**: a new extension that wraps realm signing keys in AWS
+  KMS, so no plaintext private key sits in the database; migration does not change a
+  realm's kid. ([repo](https://github.com/p2-inc/keycloak-kms))
+- **🔗 Magic links v0.96**: a disabled user now gets "Account is disabled" rather than an
+  HTTP 500. ([docs](/extensions/magic-link/))
+- **🧩 Admin portal v0.66**: the invite page offers only roles the inviter can assign, and
+  device activity resolves localized client names. ([docs](/extensions/admin-portal/))
+
+## Phase Two hosting
+
+- **🖥️ SIEM export on every hosted cluster**: point a webhook at Microsoft Sentinel, Datadog
+  Cloud SIEM or Google Security Operations and your login and admin events arrive in that
+  platform's own format, with no log shipper in between.
+  ([read more](/blog/keycloak-events-siem-export/))
+
+## New reading
+
+- **🚨 Java4Shell (CVE-2026-114938)**: how to tell whether your CPU and JDK are exposed, the
+  one JVM flag that mitigates it today, and the patched runtime tags.
+  ([what to do](/blog/keycloak-java4shell-cve-2026-114938/))
+- **📖 Native login on iOS and Android**: your app's own screens for passwords, passkeys,
+  TOTP, one-time codes, push approvals and step-up, on Keycloak's own flows. ([how it works](/blog/native-login-keycloak-ios-android/))
+- **📖 Login Tracer**: a free Chrome DevTools extension that decodes SAML and OIDC logins,
+  verifies signatures offline and exports a redacted trace.
+  ([get it](/blog/login-tracer-chrome-extension/))
+- **📖 EU data protection, four ways**: what the CLOUD Act does and does not reach, which
+  GDPR obligations Keycloak leaves to you, whether EU hosting is enough, and a transfer
+  impact assessment for an IdP. ([CLOUD Act](/blog/cloud-act-identity-provider/) ·
+  [GDPR](/blog/keycloak-gdpr/) · [EU hosting](/blog/is-eu-hosting-enough/) ·
+  [Schrems II](/blog/schrems-ii-transfer-impact-assessment-identity-provider/))
+- **📖 Leaving Azure AD B2C**: custom policies mapped to Keycloak concept by concept, and
+  three ways to move users when the export carries no password hashes.
+  ([custom policies](/blog/azure-ad-b2c-custom-policies-to-keycloak/) ·
+  [users](/blog/migrate-azure-ad-b2c-users-to-keycloak/))
+- **📖 Also**: organization login measured against Auth0 and WorkOS, eight reasons Keycloak
+  silently fails to send email, why our own dashboard runs on oidc-spa, and fifteen new
+  tutorials. ([organizations](/blog/keycloak-organization-login/) ·
+  [SMTP](/blog/keycloak-smtp-not-sending/) ·
+  [oidc-spa](/blog/why-phase-two-uses-oidc-spa/) · [tutorials](/tutorials/))
+
+---
+
+Running Keycloak yourself and want the upgrades handled?
+[Phase Two hosts it](/hosting/dedicated-clusters/).
+Already self-hosting and want a number to call? [We support it](/support/).

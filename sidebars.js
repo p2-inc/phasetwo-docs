@@ -63,11 +63,6 @@ module.exports = {
       items: [
         "securing-applications/gateway",
         "securing-applications/django",
-        {
-          type: "doc",
-          id: "securing-applications/native-apps",
-          label: "Native - iOS/Android/macOS",
-        },
         "securing-applications/javascript",
         "securing-applications/react",
         "securing-applications/next",
@@ -76,6 +71,19 @@ module.exports = {
         "securing-applications/remix",
         "securing-applications/sveltekit",
         "securing-applications/angular",
+      ],
+    },
+    {
+      type: "category",
+      label: "Native Apps",
+      link: { type: "doc", id: "securing-applications/native-apps/index" },
+      items: [
+        "securing-applications/native-apps/server-setup",
+        "securing-applications/native-apps/ios",
+        "securing-applications/native-apps/android",
+        "securing-applications/native-apps/react-native",
+        "securing-applications/native-apps/flutter",
+        "securing-applications/native-apps/browser-login",
       ],
     },
     {
@@ -96,7 +104,12 @@ module.exports = {
       type: "category",
       label: "API + Access",
       link: { type: "doc", id: "api/index" },
-      items: ["api/service-accounts", "api/authentication", "api/sdks"],
+      items: [
+        "api/service-accounts",
+        "api/authentication",
+        "api/sdks",
+        "api/realm-attributes",
+      ],
     },
     {
       type: "category",
@@ -164,6 +177,16 @@ module.exports = {
         "audit-logs/admin",
         "audit-logs/api",
         "audit-logs/webhooks",
+        {
+          type: "category",
+          label: "SIEM Export",
+          link: { type: "doc", id: "audit-logs/siem/index" },
+          items: [
+            "audit-logs/siem/microsoft-sentinel",
+            "audit-logs/siem/datadog",
+            "audit-logs/siem/google-secops",
+          ],
+        },
       ],
     },
     {

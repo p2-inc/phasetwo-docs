@@ -32,7 +32,14 @@ Three things shipped together, because none of them is much use alone: the **Man
 **API credentials** that authenticate to it, and a **Terraform provider** generated from the same
 spec.
 
-All three are **experimental** for now. The console marks API credentials as such, and the
+:::note Update, 1 December 2026
+
+All three are now out of experimental and supported for production. See
+[the announcement](/blog/terraform-provider-generally-available).
+
+:::
+
+At launch, all three were **experimental**. The console marks API credentials as such, and the
 Terraform provider is at `0.1.0`. Point them at test environments rather than production while the
 surface settles.
 

@@ -49,7 +49,7 @@ Ten items, in the order a DPO tends to send them. The middle column is the one w
 | 6. Which legal entity is the counterparty, where it is incorporated, who owns it, and whether the parent is a subprocessor | The DPA's parties clause, plus a company registration number you can look up | A trading name, a marketing entity, or a parent that appears nowhere in the agreement |
 | 7. The subprocessor list, with notice and an objection right before additions | A published, dated list naming the service each one performs (Art. 28(2) and 28(4)) | A list "available on request", or authorisation with no objection right |
 | 8. The breach notification window, in hours | The DPA clause, stated numerically | "Without undue delay", quoted back from Art. 33(2) as though it were a commitment |
-| 9. Audit and access rights, and whether DORA Art. 30(3) terms are acceptable | SOC 2 Type II report, ISO 27001 certificate, pen test summaries — and a written position on on-site audit | Certifications offered in place of an answer about audit rights, or a flat refusal to negotiate |
+| 9. Audit and access rights, and whether DORA Art. 30(3) terms are acceptable | SOC 2 Type II report, ISO 27001 certificate — and a written position on on-site audit | Certifications offered in place of an answer about audit rights, or a flat refusal to negotiate |
 | 10. What an export contains and what deletion at end of service commits to | An export format, a worked example, and the Art. 28(3)(g) clause | An "export" that turns out to be configuration without users, or deletion with no evidence of it |
 
 Three of those get fudged more than the rest.
@@ -168,22 +168,22 @@ Same ten items, our side of them, including the rows we would rather not write.
 | --- | --- |
 | 1 | EU clusters: database, sessions, event store and realm signing keys in Frankfurt (`eu-central-1`), backups in Ireland (`eu-west-1`), never replicated outside the EU. A cluster's region is fixed at creation. Full list in the [regions documentation](/docs/self-service/regions/) |
 | 2 | Dashboard account metadata, support tickets and billing run in the United States. That is our business systems, not your end users' identity data, and it is in the data map rather than omitted from it |
-| 3 | **Yes.** Our control plane runs in the US and our engineering team is distributed globally, so administrative access to an EU cluster can come from outside the EU. We disclose it as a Chapter V restricted transfer; access is limited to named operations roles and logged internally |
-| 4 | EU to UK: the Commission's adequacy decision of 19 December 2025. US administrative access: Standard Contractual Clauses, Commission Implementing Decision (EU) 2021/914, incorporated into the DPA. We are **not** certified under the Data Privacy Framework and do not rely on it |
+| 3 | **Yes.** Our control plane runs in the US and our team works remotely from the United States and Europe, so administrative access to an EU cluster can come from outside the EU. We disclose it as a Chapter V restricted transfer; access is granted individually, goes through zero-trust network access with SSO and MFA, and is logged |
+| 4 | US administrative access: Standard Contractual Clauses, Commission Implementing Decision (EU) 2021/914, incorporated into the DPA. We are **not** certified under the Data Privacy Framework and do not rely on it |
 | 5 | A transfer impact assessment exists and we share it on request, without an NDA |
-| 6 | Phase Two UK, Ltd, registered in England and Wales, company number 16815578, 2 Leman Street, London E1W 9US. Parent: Phase Two, Inc., Seattle, United States, which acts as a subprocessor to the UK entity and is named as such in the agreement |
+| 6 | Phase Two, Inc., Seattle, United States, as the contracting party and processor. A UK contracting entity, Phase Two UK, Ltd (registered in England and Wales, company number 16815578), is available on request |
 | 7 | Published in the Trust Center with the service each one performs. Notice before adding or replacing one, and an objection right |
-| 8 | **48 to 72 hours.** Read that against your own clock: NIS2 gives you 24 hours for an early warning, so raise it during contracting rather than during an incident |
-| 9 | SOC 2 Type II and ISO/IEC 27001, both current, with penetration test summaries. DORA Art. 30(3) audit and access rights are negotiated rather than refused |
+| 8 | **72 hours.** Read that against your own clock: NIS2 gives you 24 hours for an early warning, so raise it during contracting rather than during an incident |
+| 9 | SOC 2 Type II and ISO/IEC 27001, both current. DORA Art. 30(3) audit and access rights are negotiated rather than refused |
 | 10 | Realm configuration and users export through the Admin API and `kc.sh export`; a database dump on request. Deletion at end of service under Art. 28(3)(g), carried out on request. We do **not** yet issue a certificate of deletion — if your risk assessment needs one, ask and it goes in the contract |
 
 The whole data map, class by class, is in [where your Keycloak data lives](/blog/where-your-keycloak-data-lives/), and the Article 28 terms behind rows 4 through 10 are on the [data processing agreement](/company/data-processing/) page.
 
 ## What we do not claim
 
-- We do not describe ourselves as sovereign. Our parent is US-incorporated, so we cannot claim immunity from US legal process, and we would read any vendor that does claim it carefully. What we do with a legal demand is on the [government requests](/company/government-requests/) page; the count received to date is zero.
+- We do not describe ourselves as sovereign. Phase Two, Inc. is US-incorporated, so we cannot claim immunity from US legal process, and we would read any vendor that does claim it carefully. What we do with a legal demand is on the [government requests](/company/government-requests/) page; the count received to date is zero.
 - We will not hold SecNumCloud qualification — it requires European ownership a US-parented company cannot satisfy — and we hold no BSI C5 attestation of our own.
-- Realm signing keys for EU clusters are held in our key management service in the Frankfurt region. They are our keys in our KMS; we do not offer bring-your-own-key on hosted clusters today.
+- Realm signing keys for EU clusters are stored with the realm in its database in the Frankfurt region. They are held by us, not by you; we do not offer bring-your-own-key on hosted clusters today.
 - Administrative access logs are examined in our SOC 2 Type II audit but are not exposed to customers. We would like to change that.
 - Support is in English only.
 

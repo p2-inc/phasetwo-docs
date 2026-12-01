@@ -3,11 +3,11 @@ import React from "react";
 import ComparisonLayout from "../../components/comparison/ComparisonLayout";
 
 const meta = {
-  title: "Keycloak vs. FrontEgg — Phase Two",
+  title: "Frontegg Alternatives: Keycloak vs. Frontegg (2026)",
   description:
-    "A 2026 comparison of Keycloak vs. FrontEgg — cost, deployment, maintenance, and B2B features — and why managed Keycloak is a strong open-source alternative to FrontEgg.",
+    "Frontegg prices B2B auth per monthly active user. Keycloak has organizations, SSO and SCIM open source, with no per-user fee. Cost and features side by side.",
   keywords:
-    "keycloak vs frontegg, frontegg alternative, open source frontegg alternative, frontegg pricing, managed keycloak, b2b authentication",
+    "frontegg alternatives, frontegg alternative, keycloak vs frontegg, open source frontegg alternative, frontegg pricing, managed keycloak, b2b authentication",
 };
 
 const hero = {
@@ -170,8 +170,8 @@ const faqs = [
   },
   {
     q: "Where is my data stored if I use Phase Two's managed Keycloak?",
-    a: <p>Your cluster runs in Frankfurt with backups in Ireland, and your users, credentials and events are never replicated outside the EU. You contract with Phase Two UK, Ltd under a GDPR Article 28 agreement. Our parent company is US-incorporated and our control plane runs in the United States, so administrators outside the EU can reach your cluster to operate it — a restricted transfer we disclose, limit and cover contractually rather than leave unsaid. Full detail on <Link to="/hosting/eu-data-residency/" className="ilink">EU data residency</Link>.</p>,
-    text: "Your cluster runs in Frankfurt with backups in Ireland, and your users, credentials and events are never replicated outside the EU. You contract with Phase Two UK, Ltd under a GDPR Article 28 agreement. Our parent company is US-incorporated and our control plane runs in the United States, so administrators outside the EU can reach your cluster to operate it — a restricted transfer we disclose, limit and cover contractually rather than leave unsaid.",
+    a: <p>Your cluster runs in Frankfurt with backups in Ireland, and your users, credentials and events are never replicated outside the EU. You contract with Phase Two, Inc. under a GDPR Article 28 agreement, and a UK contracting entity is available on request. We are US-incorporated and our control plane runs in the United States, so administrators outside the EU can reach your cluster to operate it — a restricted transfer we disclose, limit and cover contractually rather than leave unsaid. Full detail on <Link to="/hosting/eu-data-residency/" className="ilink">EU data residency</Link>.</p>,
+    text: "Your cluster runs in Frankfurt with backups in Ireland, and your users, credentials and events are never replicated outside the EU. You contract with Phase Two, Inc. under a GDPR Article 28 agreement, and a UK contracting entity is available on request. We are US-incorporated and our control plane runs in the United States, so administrators outside the EU can reach your cluster to operate it — a restricted transfer we disclose, limit and cover contractually rather than leave unsaid.",
   },
 ];
 
