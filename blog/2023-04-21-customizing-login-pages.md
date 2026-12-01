@@ -1,6 +1,7 @@
 ---
 slug: customizing-login-pages
 title: How To Customize Login Pages
+description: "Customize Keycloak login pages from the admin console: colors, logo and full CSS, with no custom theme to package or deploy and no restart to see changes."
 authors: [gpatil]
 tags: [phase_two, themes, login, keycloak]
 ---

@@ -1,5 +1,6 @@
 ---
 title: Understanding Multi-Tenancy Options in Keycloak
+description: "Keycloak multi-tenancy options compared: why one realm per tenant breaks down at scale, and how Organizations handle per-tenant theming, users and IdPs."
 slug: multi-tenancy-options-keycloak
 date: 2025-04-21
 authors: [jpatzer]

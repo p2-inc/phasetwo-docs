@@ -1,5 +1,6 @@
 ---
 title: "User Events in Keycloak: Best Practices, Management, and Purging"
+description: "Keycloak user events: what they record, how long to keep them, and how to purge them safely on a busy install without a retention change stalling the server."
 slug: user-events-in-keycloak
 date: 2025-08-01
 authors: [jpatzer]

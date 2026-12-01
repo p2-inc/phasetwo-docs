@@ -1,5 +1,6 @@
 ---
 title: Phase Two Launches New Dashboard for Keycloak Resource Management
+description: "The new Phase Two Dashboard for managing Keycloak resources, rebuilt from the ground up with new capabilities and workflows shaped by customer feedback."
 slug: dashboard-launch
 date: 2025-07-24
 authors: [jpatzer]
