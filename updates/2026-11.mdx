@@ -14,15 +14,13 @@ covers_through: "2026-11-29T09:11:54Z"
 
 # Phase Two: November 2026
 
-Major topics: mobile application auth flows, SIEM log shipping, Security, and CVEs 
-
 Phase Two shipped thirty-eight extension releases this month: webhooks that post Keycloak
 events straight into Microsoft Sentinel, Datadog and Google SecOps, a KMS realm key provider
 that keeps signing keys out of the database, Cloudflare Turnstile on the login pages, and a
 rebuilt IdP wizard. We also published native login for iOS and Android, and Login Tracer, a
 free SAML and OIDC debugger for Chrome DevTools.
 
-**Critical CVEs found**. Java4Shell (CVE-2026-114938) is an unauthenticated remote code
+Two things need acting on. Java4Shell (CVE-2026-114938) is an unauthenticated remote code
 execution in OpenJDK's Base64 decoder, and Keycloak is first on the researchers'
 list: if you run Keycloak on x86-64 with an Intel Ice Lake or AMD Zen 4
 or newer CPU, add `-XX:-UseBASE64Intrinsics` today, then move to a patched JDK. Keycloak
