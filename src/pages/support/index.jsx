@@ -133,6 +133,20 @@ const SUPPORT_SERVICES = [
     icon: "lucide:graduation-cap",
   },
   {
+    title: "Security Audit",
+    description: (
+      <>
+        A{" "}
+        <Link to="/support/keycloak-security-audit" className="link-accent">
+          Keycloak Security Audit
+        </Link>{" "}
+        of your configuration and deployment, mapped to ISO 27001, SOC 2, NIST
+        800-63B, and NIS2, so you go into your compliance audit ready.
+      </>
+    ),
+    icon: "lucide:shield-check",
+  },
+  {
     title: "Incident Management",
     description: (
       <>

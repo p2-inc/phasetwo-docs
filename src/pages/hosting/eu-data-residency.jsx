@@ -419,7 +419,11 @@ export default function EuDataResidency() {
                 >
                   Trust Center
                 </a>
-                .
+                . Those cover our platform. For the configuration you own, a{" "}
+                <Link to="/support/keycloak-security-audit" className="ilink">
+                  Keycloak Security Audit
+                </Link>{" "}
+                maps your realms to NIS2 Article 21 and ISO 27001 controls.
               </p>
             </div>
           </div>

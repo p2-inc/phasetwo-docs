@@ -112,6 +112,7 @@ These are covered in more depth in [Tokens and Sessions](../security/tokens-and-
 - **Load testing coordinated with us in advance**, so we can confirm your cluster is sized for it and distinguish the test from an attack. Email [support@phasetwo.io](mailto:support@phasetwo.io).
 - **Penetration testing scheduled with support**, if you plan to run one. It is not available on Starter clusters. See [Penetration Tests](../security/penetration-tests.md).
 - **Support path documented internally** — who on your team contacts us, and how.
+- **A security audit before a compliance audit.** If an ISO 27001, SOC 2 or customer security review is coming, run a [Keycloak Security Audit](/support/keycloak-security-audit) first so the findings are fixed before your auditor sees them.
 
 ## Before you announce
 

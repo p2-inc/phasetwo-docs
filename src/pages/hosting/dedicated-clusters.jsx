@@ -554,6 +554,17 @@ export default function DedicatedClusters() {
             <h2 className="mx-auto max-w-[640px] text-balance text-center text-white">
               {COMPLIANCE_HEADLINE}
             </h2>
+            <p className="mx-auto mt-4 max-w-[640px] text-balance text-center text-gray-300">
+              Every hosted plan also includes an{" "}
+              <Link
+                to="/support/keycloak-security-audit"
+                className="link-accent"
+              >
+                automated Keycloak audit
+              </Link>
+              , so your own audit covers the configuration as well as the
+              platform.
+            </p>
           </div>
         </section>
 
