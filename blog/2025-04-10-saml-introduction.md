@@ -1,5 +1,6 @@
 ---
 title: "SAML, Simplified."
+description: "SAML for developers: the user, SP and IdP triad, what a SAML request and response contain, with examples, and how Keycloak handles the SAML flow for you."
 slug: introduction-to-simple-saml
 date: 2025-04-10
 authors: [jpatzer]

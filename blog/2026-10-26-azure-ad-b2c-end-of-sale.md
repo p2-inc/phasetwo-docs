@@ -1,19 +1,21 @@
 ---
 slug: azure-ad-b2c-end-of-sale
-title: "What Azure AD B2C's end of sale actually means"
+title: "Azure AD B2C end of life: it's end of sale, until 2030"
 date: 2026-10-26
 authors: [gpatil]
 tags: [keycloak, migration, azure, ciam, comparison]
-description: Azure AD B2C is end of sale, not end of life — supported to at least May 2030. What the March 2026 P2 date really was, and the three destinations worth considering.
+description: "Azure AD B2C is not end of life. Microsoft stopped selling it in May 2025 and supports it to at least May 2030. What P2's retirement changed, and your options."
 keywords:
   - azure ad b2c end of sale
   - azure ad b2c end of life
+  - azure b2c end of life
+  - azure b2c retirement
   - azure ad b2c alternative
   - azure ad b2c migration
   - entra external id vs keycloak
 ---
 
-Azure AD B2C's end of sale means Microsoft stopped selling it to new customers on **1 May
+Azure AD B2C is not end of life. Its end of sale means Microsoft stopped selling it to new customers on **1 May
 2025** and committed to supporting it **until at least May 2030**. It is not being shut down.
 Existing customers keep their tenants, can still create new ones, and keep the SLA, the
 security updates and the compliance posture. What ended is the roadmap.

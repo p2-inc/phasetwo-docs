@@ -1,6 +1,7 @@
 ---
 slug: set-up-magic-links
 title: Magic Links Guide, and 5 Minute Setup for Open Source Passwordless Authentication and Better Security
+description: "Keycloak magic links: how magic link login works, why it beats passwords for most users, and how to set up open source passwordless email login in minutes."
 authors: [gpatil]
 tags: [tutorial, keycloak, phase_two, magic_links]
 ---
