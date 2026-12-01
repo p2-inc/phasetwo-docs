@@ -40,7 +40,7 @@ const TIERS = [
   {
     name: "Free Check",
     price: "Free",
-    per: "",
+    per: "no account needed",
     desc: "A quick pass over a realm export, run entirely in your browser.",
     features: [
       "Core rule set against one realm",
@@ -121,12 +121,16 @@ export function AuditTierCards() {
             </span>
           )}
           <h3 className="mb-0 text-xl font-bold text-white">{tier.name}</h3>
-          <p className="mt-3 min-h-[60px] text-sm text-gray-400">{tier.desc}</p>
-          <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-3xl font-bold text-white">{tier.price}</span>
-            {tier.per && (
-              <span className="text-sm text-gray-400">{tier.per}</span>
-            )}
+          <p className="mt-3 min-h-[4.5rem] text-sm text-gray-400">
+            {tier.desc}
+          </p>
+          <div className="mt-2">
+            <span className="block text-3xl font-bold text-white">
+              {tier.price}
+            </span>
+            <span className="mt-1 block text-sm text-gray-400">
+              {tier.per}
+            </span>
           </div>
           {tier.cta.modal ? (
             <button

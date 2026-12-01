@@ -78,8 +78,11 @@ function Pricing() {
                 Get audit-ready for ISO 27001, SOC 2, and NIS2. Start with an
                 automated scan, or get the full Deployment Audit as part of
                 Silver or Gold.{" "}
-                <Link to={AUDIT_PAGE} className="link-accent">
-                  What we check
+                <Link
+                  to={AUDIT_PAGE}
+                  className="link-accent whitespace-nowrap"
+                >
+                  What we check &rarr;
                 </Link>
               </p>
             </div>
