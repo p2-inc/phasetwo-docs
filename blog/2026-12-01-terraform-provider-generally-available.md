@@ -29,15 +29,15 @@ The "Experimental" notices are gone from the docs and from the console's **API C
 The Management API, API credentials and the provider are supported like the rest of the platform,
 so if something breaks in your pipeline, contact support the way you would for anything else.
 
-Nothing changes in how you use them, and there is no migration. The provider block is the same one
-you have now:
+To mark it, the provider is now `1.0.0`. It is the same code as `0.1.2`, so there is no migration.
+Moving over is a one-line change to the version constraint:
 
 ```hcl
 terraform {
   required_providers {
     phasetwo = {
       source  = "p2-inc/phasetwo"
-      version = "~> 0.1"
+      version = "~> 1.0"
     }
   }
 }
