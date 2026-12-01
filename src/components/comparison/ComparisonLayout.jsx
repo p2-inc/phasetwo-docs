@@ -66,17 +66,31 @@ function CmpCard({ vendor, rows, mini }) {
   );
 }
 
-function Hero({ vendor, hero, slug }) {
-  const primary = hero.primaryCta || { label: "Try for Free", href: DASH };
-  const secondary = hero.secondaryCta;
-  const logo = `/customer-logos/${slug}.svg`;
-  const PrimaryBtn = (
-    <a href={primary.href} target="_blank" rel="noreferrer">
-      <button className="btn btn-primary btn-lg"><Icon name="zap" /> {primary.label}</button>
+// A hero call to action. `action: "demo"` opens the demo form; an `href`
+// starting with "#" scrolls within the page; any other `href` opens in a new tab.
+function HeroCta({ cta, kind, onContact }) {
+  const cls = `btn btn-${kind} btn-lg`;
+  const icon = cta.icon ? <><Icon name={cta.icon} />{" "}</> : null;
+  if (cta.action === "demo") {
+    return <button type="button" className={cls} onClick={onContact}>{icon}{cta.label}</button>;
+  }
+  if (cta.href.startsWith("#")) {
+    return <a href={cta.href} className={cls}>{icon}{cta.label}</a>;
+  }
+  return (
+    <a href={cta.href} target="_blank" rel="noreferrer">
+      <button className={cls}>{icon}{cta.label}</button>
     </a>
   );
+}
+
+function Hero({ vendor, hero, slug, onContact }) {
+  const primary = hero.primaryCta || { label: "Try for Free", href: DASH, icon: "zap" };
+  const secondary = hero.secondaryCta;
+  const logo = `/customer-logos/${slug}.svg`;
+  const PrimaryBtn = <HeroCta cta={primary} kind="primary" onContact={onContact} />;
   const SecondaryBtn = secondary ? (
-    <a href={secondary.href} className="btn btn-ghost btn-lg">{secondary.label}</a>
+    <HeroCta cta={secondary} kind="ghost" onContact={onContact} />
   ) : null;
   const backlink = (
     <Link to="/keycloak-alternatives/" className="backlink"><Icon name="arrow-left" /> All Keycloak alternatives</Link>
@@ -126,10 +140,12 @@ function Hero({ vendor, hero, slug }) {
                 <h1>{hero.headline}</h1>
                 <p className="lede">{hero.lede}</p>
                 <div className="hero-cta" style={{ justifyContent: "flex-start" }}>{PrimaryBtn}{SecondaryBtn}</div>
-                <div className="replaces">
-                  <div className="lbl">Open-source parity with</div>
-                  <div className="row"><span>Okta</span><span>Auth0</span><span>Ping</span><span>WorkOS</span><span>OneLogin</span></div>
-                </div>
+                {hero.hideReplaces ? null : (
+                  <div className="replaces">
+                    <div className="lbl">Open-source parity with</div>
+                    <div className="row"><span>Okta</span><span>Auth0</span><span>Ping</span><span>WorkOS</span><span>OneLogin</span></div>
+                  </div>
+                )}
               </div>
               <div><CmpCard vendor={vendor} rows={miniRows} mini /></div>
             </div>
@@ -327,7 +343,7 @@ export default function ComparisonLayout({
       </Head>
 
       <div className={`kcvs accent-${accent}`}>
-        <Hero vendor={vendor} hero={hero} slug={slug} />
+        <Hero vendor={vendor} hero={hero} slug={slug} onContact={openModal} />
 
         {/* At a glance */}
         <section className="glance section" id="glance">

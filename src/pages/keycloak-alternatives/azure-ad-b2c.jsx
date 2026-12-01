@@ -7,7 +7,7 @@ const meta = {
   description:
     "Azure AD B2C is end of sale, not end of life: supported to at least May 2030, with a frozen roadmap. The dates, how B2C and Entra External ID are priced, and when Keycloak is the better place to land.",
   keywords:
-    "azure ad b2c end of life, azure ad b2c deprecated, azure ad b2c retirement, azure ad b2c pricing, entra external id pricing, azure ad b2c alternative, azure ad b2c replacement, azure b2c migration, keycloak vs azure ad b2c",
+    "azure ad b2c end of life, azure b2c end of life, azure ad b2c deprecated, azure ad b2c eol, azure ad b2c retirement, azure ad b2c pricing, entra external id pricing, azure ad b2c alternative, azure b2c replacement, azure b2c migration, keycloak vs azure ad b2c",
 };
 
 const hero = {
@@ -19,14 +19,16 @@ const hero = {
   ),
   lede: (
     <>
-      B2C stopped being sold to new customers on 1 May 2025 and Microsoft supports it{" "}
+      Azure B2C stopped being sold to new customers on 1 May 2025 and Microsoft supports it{" "}
       <b>until at least May 2030</b>. It is not being shut down — it is frozen. The question is
       not how fast you leave, it is where you land: stay, move to Entra External ID, or move to
       Keycloak. If your logic lives in <b>custom policies</b>, every one of those three means a
       rebuild.
     </>
   ),
-  secondaryCta: { label: "See the three options →", href: "#options" },
+  primaryCta: { label: "See the three options", href: "#options", icon: "arrow-down" },
+  secondaryCta: { label: "Get a migration estimate", action: "demo", icon: "calendar" },
+  hideReplaces: true,
   miniRows: [
     { feat: "Still sold to new customers", vendor: "no", keycloak: "yes" },
     { feat: "Roadmap and new investment", vendor: "no", keycloak: "yes" },
@@ -97,8 +99,8 @@ const sections = [
           <b>No, not yet, and not in 2026.</b> Azure AD B2C is <b>end of sale</b>: Microsoft
           stopped selling it to new customers on 1 May 2025 and supports it until at least May
           2030. Existing tenants keep running, keep their SLAs and keep getting security updates.
-          "Deprecated", "retired" and "end of life" all get attached to it; none of them matches
-          what Microsoft has published.
+          "Deprecated", "retired", "EOL" and "end of life" all get attached to it; none of them
+          matches what Microsoft has published.
         </p>
         <p>
           Three separate announcements got compressed into one rumour, so here are the dates.
@@ -169,12 +171,13 @@ const sections = [
   {
     id: "options",
     kicker: "02 — Options",
-    title: "Your three realistic options",
+    title: "Replacing Azure B2C: your three realistic options",
     body: (
       <>
         <p>
-          There are exactly three, and the honest answer is that the first one is right for a lot
-          of teams.
+          If you are looking for an Azure B2C replacement, there are exactly three options, and
+          the honest answer is that the first one — not replacing it yet — is right for a lot of
+          teams.
         </p>
         <table className="ptable">
           <thead>
@@ -563,6 +566,20 @@ const faqs = [
       </p>
     ),
     text: "No. Azure AD B2C reached end of sale, not end of life. It stopped being available to new customers on 1 May 2025, and Microsoft says it will be supported until at least May 2030 with SLAs, security updates and compliance unchanged. Existing customers can keep using it and can still create tenants. What ended is new investment in the product.",
+  },
+  {
+    q: "What is the replacement for Azure B2C?",
+    a: (
+      <p>
+        Microsoft's own successor is <b>Entra External ID</b>, and it is where Microsoft now invests.
+        It is a new product rather than an upgrade: custom policies do not carry over, and moving
+        to it means rebuilding your authentication logic. The other realistic replacement is{" "}
+        <b>Keycloak</b>, open source and able to run outside Azure, which needs the same rebuild.
+        Staying on Azure AD B2C until closer to 2030 is the third option, and for simple tenants
+        it is a reasonable one.
+      </p>
+    ),
+    text: "Microsoft's own successor is Entra External ID, and it is where Microsoft now invests. It is a new product rather than an upgrade: custom policies do not carry over, and moving to it means rebuilding your authentication logic. The other realistic replacement is Keycloak, open source and able to run outside Azure, which needs the same rebuild. Staying on Azure AD B2C until closer to 2030 is the third option, and for simple tenants it is a reasonable one.",
   },
   {
     q: "When does Azure AD B2C end?",
