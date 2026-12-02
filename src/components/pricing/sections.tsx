@@ -868,6 +868,24 @@ const Sections: {
         },
       },
       {
+        name: "Automated Keycloak audit",
+        description:
+          "Your realm configuration checked against ISO 27001, SOC 2, NIST 800-63B, OWASP ASVS and NIS2 controls. Starter clusters get a simple version.",
+        links: [
+          {
+            href: "/support/keycloak-security-audit",
+            icon: "mdi:book-open-variant",
+            label: "Learn more",
+          },
+        ],
+        tiers: {
+          starter: "Simple",
+          premium: true,
+          enterprise: true,
+          custom: true,
+        },
+      },
+      {
         name: "SOC 2",
         tiers: {
           starter: true,

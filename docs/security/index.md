@@ -90,6 +90,8 @@ Keycloak is an identity server, not a network edge or a security operations tool
 | A [SOC 2 Type II](/blog/soc-2-type-II-compliance) and [ISO 27001](/blog/iso-27001-certification) certified operation | Token and session lifespans, and passkeys for your users |
 | Help during an incident: email [support@phasetwo.io](mailto:support@phasetwo.io) | Remediating affected accounts and notifying users |
 
+The right-hand column is what your auditor will test. A [Keycloak Security Audit](/support/keycloak-security-audit) checks it against ISO 27001, SOC 2, NIST 800-63B, OWASP ASVS and NIS2, and hosted clusters include an automated audit.
+
 ### Guides
 
 ```mdx-code-block

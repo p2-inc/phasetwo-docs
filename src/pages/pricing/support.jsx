@@ -7,6 +7,10 @@ import {
   SupportFaq,
   SupportMatrix,
 } from "../../components/keycloak-support-packages/support-pricing-sections";
+import {
+  AuditTierCards,
+  AUDIT_PAGE,
+} from "../../components/security-audit/audit-sections";
 
 function Pricing() {
   const context = useDocusaurusContext();
@@ -62,6 +66,27 @@ function Pricing() {
               </p>
             </div>
             <SupportMatrix />
+          </div>
+        </section>
+
+        {/* Security audit */}
+        <section className="subpage-section" id="security-audit">
+          <div className="mx-auto max-w-7xl px-6 lg:px-8">
+            <div className="subpage-section-heading mb-8">
+              <h2 className="text-white">Keycloak Security Audit</h2>
+              <p className="subpage-section-intro mt-3 text-gray-300">
+                Get audit-ready for ISO 27001, SOC 2, and NIS2. Start with an
+                automated scan, or get the full Deployment Audit as part of
+                Silver or Gold.{" "}
+                <Link
+                  to={AUDIT_PAGE}
+                  className="link-accent whitespace-nowrap"
+                >
+                  What we check &rarr;
+                </Link>
+              </p>
+            </div>
+            <AuditTierCards />
           </div>
         </section>
 

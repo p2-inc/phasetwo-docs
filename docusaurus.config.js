@@ -416,6 +416,12 @@ module.exports = {
                     icon: "refresh",
                   },
                   {
+                    to: "support/keycloak-security-audit",
+                    label: "Keycloak Security Audit",
+                    sub: "Audit-ready for ISO 27001 and SOC 2",
+                    icon: "shield",
+                  },
+                  {
                     to: "support/architecture-review-and-scaling",
                     label: "Architecture Review and Scaling",
                     sub: "Plan for the next 10×",

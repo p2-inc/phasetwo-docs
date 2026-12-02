@@ -154,6 +154,10 @@ const SERVICES = [
     d: "Stay current on Keycloak without maintenance windows.",
   },
   {
+    t: "Keycloak Security Audit",
+    d: "Get audit-ready for ISO 27001, SOC 2, and NIS2. Scans from $399; the Deployment Audit is included with Silver and Gold.",
+  },
+  {
     t: "Emergency assistance",
     d: "One-off rescue engagements when production is on fire.",
   },
@@ -255,6 +259,7 @@ const MATRIX = [
     emph: true,
   },
   { label: "Architecture review", v: [true, true] },
+  { label: "Keycloak Deployment Audit", v: [true, true] },
   { label: "Installation and configuration support", v: [true, true] },
   { label: "Email support", v: [true, true] },
   { label: "Slack support", v: [false, true] },
