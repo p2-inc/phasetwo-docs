@@ -18,7 +18,7 @@ keywords:
 
 **Bottom line: get post-quantum key exchange in front of Keycloak now, which you do at your proxy or CDN and not in Keycloak. Do not move realm keys from RSA to ES256 or EdDSA. If you already did, plan the move to RSA 3072 or ES384. You cannot sign tokens with ML-DSA in any released Keycloak yet.**
 
-On 1 December, the NSA [advised](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF) operators of national security systems to "immediately accelerate the transition to post-quantum cryptography", and to verify the readiness of their vendors. Most of us don't run national security systems, but that instruction travels. A customer had already sent us six questions about RSA, elliptic curves and our post-quantum plans, and answering them meant going through every place our platform and Keycloak use cryptography.
+On 1 December, the NSA [advised](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) operators of national security systems to "immediately accelerate the transition to post-quantum cryptography", and to verify the readiness of their vendors. Most of us don't run national security systems, but that instruction travels. A customer had already sent us six questions about RSA, elliptic curves and our post-quantum plans, and answering them meant going through every place our platform and Keycloak use cryptography.
 
 Until Monday, our answer to "how do we get off RSA?" would have been ES256. That answer is now wrong, and this post explains why, where Keycloak is, and what we would do this month.
 
@@ -26,13 +26,13 @@ Until Monday, our answer to "how do we get off RSA?" would have been ES256. That
 
 ## What the advisory says, and what it doesn't
 
-The advisory asks you to inventory your cryptography, and it says which algorithms to look for:
+[The advisory](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF) asks you to inventory your cryptography, and it says which algorithms to look for:
 
 > ...particularly checking for algorithms not approved in CNSA 2.0 or CNSA 1.0 (e.g., DSA, elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA, deprecated Diffie-Hellman groups, pairing-based cryptography).
 
 "Elliptic curves other than P-384 or P-521" is P-256. EdDSA is Ed25519. Those are the curves behind ES256, EdDSA tokens, most passkeys and most modern TLS handshakes. RSA is not on the list. Where you can't move to post-quantum signatures yet, the advisory names the stopgaps: "RSA 3K or P-384 as the base size for roots", with a footnote that 2K "may be required for legacy support".
 
-The press release adds that AI companies disclosed "recent discoveries that impact the security of some cryptographic systems currently in use". It doesn't say which. Cryptographers reading the advisory closely have concluded that the discovery is a classical attack that weakens 256-bit elliptic curves, and that the message is "get off 256-bit curves, and move to ML-KEM and ML-DSA much faster than you planned".
+The [press release](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) adds that AI companies disclosed "recent discoveries that impact the security of some cryptographic systems currently in use". It doesn't say which. Cryptographers reading the advisory closely have concluded that the discovery is a classical attack that weakens 256-bit elliptic curves, and that the message is "get off 256-bit curves, and move to ML-KEM and ML-DSA much faster than you planned".
 
 That is an inference, and we are not cryptanalysts. A joint statement from ONCD, NSA and CISA says the advances "do not present an immediate and widespread threat". But you don't need to settle the question to act on it. The advisory tells you which direction is safe, and it costs very little to stop moving in the other one.
 
