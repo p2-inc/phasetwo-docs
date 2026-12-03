@@ -2,7 +2,7 @@
 id: ios
 title: Native Login for iOS
 sidebar_label: iOS
-description: Sign users in to Keycloak from an iOS app with your own SwiftUI screens using Phase Two's KeycloakNative Swift package, with passkeys, push approvals, DPoP and Keychain token storage.
+description: Sign users in to Keycloak from an iOS app with your own SwiftUI screens using Phase Two's KeycloakNative Swift package, with passkeys, push approvals, organization selection, magic links, DPoP and Keychain token storage.
 ---
 
 The `KeycloakNative` Swift package signs users in to Keycloak with your app's own screens. It runs the native login protocol, exchanges the authorization code with PKCE, keeps tokens in the Keychain, binds them to a Secure Enclave key with DPoP, and runs passkey, password AutoFill, browser fallback and push approval ceremonies. It has three products:
@@ -21,11 +21,11 @@ The package has no third-party dependencies and is licensed under Apache 2.0. It
 
 ## Install
 
-Add the package from the repository by version tag. In Xcode, choose **File** > **Add Package Dependencies**, enter `https://github.com/p2-inc/native-apps`, and set the dependency rule to **Exact Version** `0.2.0`. Then add the products you need to your app target. In a `Package.swift`:
+Add the package from the repository by version tag. In Xcode, choose **File** > **Add Package Dependencies**, enter `https://github.com/p2-inc/native-apps`, and set the dependency rule to **Exact Version** `0.5.0`. Then add the products you need to your app target. In a `Package.swift`:
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/p2-inc/native-apps", exact: "0.2.0"),
+  .package(url: "https://github.com/p2-inc/native-apps", exact: "0.5.0"),
 ],
 targets: [
   .target(
@@ -111,7 +111,7 @@ struct LoginScreen: View {
 }
 ```
 
-Create a new flow for each login attempt. The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, the native required actions, "try another way" choices, resend countdowns and the browser fallback. They ship in English and German.
+Create a new flow for each login attempt. The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, PIN codes, organization selection, emailed magic links, the native required actions, "try another way" choices, resend countdowns and the browser fallback. They ship in English and German.
 
 ### Call your API
 
@@ -151,6 +151,23 @@ step = try await flow.respond(.username(enteredUsername), to: challenge)
 
 A step is `.challenges` (render the choices in server order and answer one), `.authorized` (store the credentials), or `.redirectToWeb` (finish in the system browser with `kc.webFallback().complete(request, flow: flow)`). An error on a challenge, such as a wrong password, comes back inline on the next set of challenges rather than as a thrown error.
 
+## Organizations and magic link
+
+Both need an optional server module and the matching Phase Two extension (see [Optional modules](./server-setup.md#optional-modules)).
+
+**Organization selection.** To let a user in several organizations choose one at sign-in, start the login with `prompt`; to sign in to a known organization without asking, pass its ID as `accountHint`:
+
+```swift
+let flow = kc.authentication().startLogin(
+  LoginParameters(scope: "openid profile", prompt: "select_account")
+)
+// or: LoginParameters(scope: "openid profile", accountHint: organizationId)
+```
+
+The default screens list the user's organizations with the active one preselected. Custom screens answer the `.organizationSelect` challenge with `.organizationSelect(organizationId:)`.
+
+**Magic link.** When the flow offers a magic link, the default screens show "Email me a sign-in link" among the alternatives, send the link when the user asks, and wait until the user opens it, on the phone or on another device. Custom screens answer `.magicLinkSend` to send the link, then call `try await flow.pollMagicLink(challenge)`, which checks at the server's interval and returns once the link is opened or expires.
+
 ## Passkeys and saved passwords
 
 Passkeys need the app associated with the realm's passkey domain: an Associated Domains entitlement `webcredentials:<rp-id>` and an `apple-app-site-association` file on that domain (see [Server setup](./server-setup.md#passkeys)). The default screens then offer passkey login and registration. To register a passkey later, from a settings screen:
@@ -183,7 +200,7 @@ let pending = try await push.pendingApprovals()
 - **Storage.** Credentials live in the Keychain, scoped to the issuer and client. To require Face ID or Touch ID to read them, give the credentials their own `KeychainStore` with access control through `Options.credentialsStore`.
 - **DPoP.** The SDK uses DPoP automatically, with a Secure Enclave key when the device has one. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). Set `options.dpop = .secureEnclave` if your policy requires a hardware key.
 - **Step-up.** `kc.authentication().stepUp(acrValues: "2")` returns a flow that asks only for what the higher level needs. Drive it like a login and store the new credentials.
-- **Logout.** `kc.credentialsManager().logout()` ends the session on the server and clears local credentials, even when offline.
+- **Logout.** `kc.credentialsManager().logout()` revokes the refresh token, which ends the session on the server, and clears local credentials, even when offline.
 
 ## Full guide
 

@@ -2,10 +2,10 @@
 id: server-setup
 title: Native Login - Keycloak Server Setup
 sidebar_label: Server setup
-description: Install Phase Two's native authentication extensions in Keycloak, create a native login flow and client, and configure DPoP, passkeys, email and SMS codes, and push approvals for iOS, Android, React Native and Flutter apps.
+description: Install Phase Two's native authentication extensions in Keycloak, create a native login flow and client, and configure DPoP, passkeys, email and SMS codes, and push approvals for iOS, Android, React Native, Flutter and web apps, with optional organization selection and magic links.
 ---
 
-Native login needs Phase Two's native authentication extensions in Keycloak, a login flow built from native authenticators, and a client that is allowed to use it. This page covers that server side; the [iOS](./ios.md), [Android](./android.md), [React Native](./react-native.md) and [Flutter](./flutter.md) pages cover the app.
+Native login needs Phase Two's native authentication extensions in Keycloak, a login flow built from native authenticators, and a client that is allowed to use it. This page covers that server side; the [iOS](./ios.md), [Android](./android.md), [React Native](./react-native.md), [Flutter](./flutter.md) and [web](./web.md) pages cover the app.
 
 :::tip Phase Two hosted Keycloak
 On Phase Two hosted Keycloak you don't install anything yourself. [Contact us](/contact) to have native authentication enabled on your cluster, including DPoP and the push notification settings. The flow and client configuration below is the same.
@@ -20,10 +20,10 @@ The project is below 1.0, so the protocol and APIs may change between releases. 
 
 ## Install the extensions
 
-Each [release](https://github.com/p2-inc/native-apps/releases) has a `keycloak-native-auth-providers-<version>.zip` with the provider jars: the challenge endpoint, the native authenticators and required actions, email and SMS codes, and push support (including a build of the open-source [Keycloak push MFA extension](https://github.com/ba-itsys/keycloak-push-mfa-extension) that the push feature builds on). The jars depend on each other, so install all of them together:
+Each [release](https://github.com/p2-inc/native-apps/releases) has a `keycloak-native-auth-providers-<version>.zip` with the provider jars: the challenge endpoint, the native authenticators and required actions, email and SMS codes, native registration and password reset, and push support (including a build of the open-source [Keycloak push MFA extension](https://github.com/ba-itsys/keycloak-push-mfa-extension) that the push feature builds on). The jars depend on each other, so install all of them together. The examples on these pages use release 0.5.0, the first with the web SDK:
 
 ```bash
-unzip keycloak-native-auth-providers-0.2.0.zip -d native-auth
+unzip keycloak-native-auth-providers-0.5.0.zip -d native-auth
 cp native-auth/*.jar /opt/keycloak/providers/
 /opt/keycloak/bin/kc.sh build
 ```
@@ -35,6 +35,8 @@ curl https://<your-keycloak-host>/realms/<your-realm>/native-auth/metadata
 ```
 
 Add `/auth` before `/realms` if your Keycloak is served under that path.
+
+The zip also has two optional modules, for organization selection and magic links, that work with Phase Two's organizations and magic link extensions; see [Optional modules](#optional-modules).
 
 The extensions are licensed under the [Elastic License 2.0](https://github.com/p2-inc/native-apps/blob/main/keycloak-native-auth/COPYING), like Phase Two's other Keycloak extensions; the SDKs are Apache 2.0.
 
@@ -97,6 +99,7 @@ Keep Keycloak's own actions enabled as well: they still serve browser logins, an
 1. In the client's **Advanced** tab, set **Proof Key for Code Exchange Code Challenge Method** to `S256`. The SDKs send PKCE on every login; requiring it on the client makes the server enforce it.
 1. Under **Valid redirect URIs**, add the URI the browser returns to when a login has to finish on the web, for example `myapp://auth/callback`. A successful native login doesn't redirect, but the browser fallback does.
 1. Add the client attribute `native-auth.enabled` with the value `true`. The challenge endpoint refuses clients without it.
+1. For a single-page web app, also add the app's origin under **Web origins**, so the browser can read the challenge endpoint's responses. The [web](./web.md#configure-the-client) page lists the other browser settings, including passkey origins.
 
 Client and realm attributes aren't editable as free-form fields in the admin console; set them with the Admin REST API, `kcadm.sh` or a realm import. In a client representation:
 
@@ -119,7 +122,7 @@ Optional attributes:
 | --- | --- | --- |
 | Client | `native-auth.flow-alias` | Runs a different native flow for this client, for example a passkey-first flow. |
 | Realm | `native-auth.flow-alias` | Changes the realm's default native flow from `native`. |
-| Client | `native-auth.web-fallback-redirect-uri` | The redirect URI used for the browser fallback. Defaults to the first registered redirect URI without a wildcard. |
+| Client | `native-auth.web-fallback-redirect-uri` | The redirect URI used for the browser fallback. Defaults to the first registered redirect URI without a wildcard. For a web app, set it to an exact callback on the app's origin (see [Web](./web.md#configure-the-client)). |
 | Realm | `native-auth.non-native-execution` | `redirect_to_web` sends logins that hit a browser-only execution to the browser instead of failing. |
 | Realm | `native-auth.passkey-registration-max-age` | How recently, in seconds, the user must have signed in to register a passkey or enroll for push after login. Default `300`. |
 
@@ -176,6 +179,38 @@ Push approvals let a user approve a sign-in on a phone they enrolled earlier, op
   ```
 
 A notification is only a hint: the app fetches the pending approval from Keycloak and signs its answer with the device key, so push also works without a sender, with the app checking for pending approvals when it opens. Push approvals use the same device key as DPoP, so enable DPoP for clients that use push.
+
+## Optional modules
+
+Two modules in the zip connect native login to Phase Two's other Keycloak extensions. Each needs that extension in Keycloak's `providers/` directory as well; the zip doesn't include it. Without the extension, the module's authenticator isn't registered and does nothing, so it's safe to install every jar from the zip either way.
+
+| Module | Needs | Adds |
+| --- | --- | --- |
+| `native-auth-orgs` | Phase Two's [keycloak-orgs](https://github.com/p2-inc/keycloak-orgs) (the [organizations](../../organizations/index.md) extension), in the release built for your Keycloak version | The `native-select-org` authenticator (**Native: select organization**) and the `organization_select` challenge: the user chooses the organization to sign in to |
+| `native-auth-magic-link` | Phase Two's [keycloak-magic-link](https://github.com/p2-inc/keycloak-magic-link) (the [magic link](../../authentication/magic-links.md) extension), and working SMTP settings in the realm | The `native-magic-link` authenticator (**Native: magic link**) and the `magic_link` challenge: the user signs in by opening a link sent to their email address |
+
+Phase Two's Keycloak image and hosted clusters already include keycloak-orgs and keycloak-magic-link. On your own Keycloak, copy the extension's jar into `providers/` next to the native authentication jars and run `kc.sh build`. When a module is active, the realm's native metadata lists its challenge type in `challenge_types_supported`.
+
+**Organization selection.** Put `native-select-org` after the steps that identify the user. It follows the same rules as the organizations extension's **Select Organization** browser step, and both set the same active organization, so browser and native logins agree. The app asks the user to choose by starting the login with `prompt=select_account`: a user with one organization isn't asked, a user with several gets the choice, and a user with none is refused. Or the app sends `account_hint` with an organization ID to sign in to that organization without asking; a hint outside the user's memberships is refused. Set the authenticator's `match_by_org_name` option to accept organization names in the hint. Add the **Active Organization** mapper (see [Active Organization](../../organizations/active-organization.md#mappers)) to the client or a client scope so the tokens carry the choice.
+
+```text
+native
+├── Native: Username                          REQUIRED
+├── Native: Password                          REQUIRED
+└── Native: select organization               REQUIRED
+```
+
+**Magic link.** Offer `native-magic-link` as an alternative to the password once the user is known. The app shows "Email me a sign-in link"; when the user asks for it, Keycloak emails the magic link extension's link, with its email template and expiry, and the app waits. Opening the link in any browser, on any device, approves the sign-in, and the waiting app signs the user in. Make it the only option, or required, for passwordless sign-in; the link is then emailed as soon as the step is reached. The execution's configuration has the link's **Expiration time** (minutes, default 10), `poll-interval` (seconds between the app's checks, default 3) and `resend-cooldown` (seconds before another link can be sent, default 30).
+
+```text
+native
+├── Native: Username                          REQUIRED
+└── Primary factor (sub-flow)                 REQUIRED
+    ├── Native: Password                      ALTERNATIVE
+    └── Native: magic link                    ALTERNATIVE
+```
+
+Whoever opens the link approves the sign-in that asked for it, as with magic links in the browser, so keep a second factor after this step where that matters.
 
 ## Try it locally
 

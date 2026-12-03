@@ -36,6 +36,7 @@ Also, here is an unofficial list of OpenID Connect libraries we've heard good th
   - [NextAuth.js](https://next-auth.js.org/) (will become Auth.js)
   - [Auth.js](https://authjs.dev/)
   - [Keycloak JavaScript Adapter](https://www.keycloak.org/securing-apps/javascript-adapter) (`keycloak-js`, released by the Keycloak project as a standalone npm package)
+  - [Phase Two web SDK](./native-apps/web.md), for signing in with your single-page app's own screens instead of a redirect (React, Vue, web components and shadcn/ui).
 - Node.js (server-side)
   - [Node.js](https://www.keycloak.org/securing-apps/nodejs-adapter)
 - Python

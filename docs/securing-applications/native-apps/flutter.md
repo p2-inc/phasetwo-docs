@@ -2,7 +2,7 @@
 id: flutter
 title: Native Login for Flutter
 sidebar_label: Flutter
-description: Sign users in to Keycloak from a Flutter app with your own widgets using Phase Two's keycloak_native_flutter plugin, with passkeys, push approvals, DPoP and tokens kept in the Keychain or Android Keystore.
+description: Sign users in to Keycloak from a Flutter app with your own widgets using Phase Two's keycloak_native_flutter plugin, with passkeys, push approvals, organization selection, magic links, DPoP and tokens kept in the Keychain or Android Keystore.
 ---
 
 `keycloak_native_flutter` signs users in to Keycloak with your app's own Flutter screens. It is a plugin over Phase Two's [iOS](./ios.md) and [Android](./android.md) SDKs: the native side runs the login protocol, keeps credentials in the Keychain or Android Keystore, holds the DPoP key in the Secure Enclave or Keystore, and runs the passkey, saved-password, browser and push ceremonies. Dart gets the login as sealed challenge classes and default widgets that you can replace one challenge type at a time.
@@ -25,7 +25,7 @@ The plugin shares one version line with the server extensions and the native SDK
 ```yaml
 # pubspec.yaml
 dependencies:
-  keycloak_native_flutter: 0.3.0
+  keycloak_native_flutter: 0.5.0
 ```
 
 **iOS.** Raise the deployment target to 17.0 (`IPHONEOS_DEPLOYMENT_TARGET` in the Runner project). For passkeys and saved passwords, add the Associated Domains entitlement `webcredentials:<rp-id>` (see [Server setup](./server-setup.md#passkeys)). The browser fallback needs no URL scheme registration.
@@ -114,7 +114,7 @@ class _LoginState extends State<Login> {
 }
 ```
 
-The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, the native required actions, "try another way" choices, resend countdowns and the browser fallback. They ship in English and German and follow the app's locale.
+The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, PIN codes, organization selection, emailed magic links, the native required actions, "try another way" choices, resend countdowns and the browser fallback. They ship in English and German and follow the app's locale.
 
 ### Call your API
 
@@ -179,6 +179,23 @@ await flow.dispose();
 
 `Challenge` is a sealed class with one subclass per type and typed getters for its parameters. An error on a challenge, such as a wrong password, comes back inline on the next set of challenges rather than as a thrown error. Passkey ceremonies and push enrollment run natively in one call, so WebAuthn material and device keys never pass through Dart.
 
+## Organizations and magic link
+
+Both need an optional server module and the matching Phase Two extension (see [Optional modules](./server-setup.md#optional-modules)).
+
+**Organization selection.** To let a user in several organizations choose one at sign-in, start the login with `prompt`; to sign in to a known organization without asking, pass its ID as `accountHint`:
+
+```dart
+final flow = await kc.authentication.startLogin(
+  const LoginParameters(scope: 'openid profile', prompt: 'select_account'),
+);
+// or: LoginParameters(scope: 'openid profile', accountHint: organizationId)
+```
+
+The default screens list the user's organizations with the active one preselected. Custom screens answer the `OrganizationSelectChallenge` with `ChallengeAnswer.organizationSelect(organization.id)`.
+
+**Magic link.** When the flow offers a magic link, the default screens show "Email me a sign-in link" among the alternatives, send the link when the user asks, and wait until the user opens it, on the phone or on another device, with "Check now" and "Send another link". Custom screens answer the `MagicLinkChallenge` with `ChallengeAnswer.magicLinkSend()`, then with `ChallengeAnswer.magicLinkPoll()` every `pollInterval` seconds, one at a time, from a `Timer` they cancel in `dispose`.
+
 ## Passkeys and saved passwords
 
 Passkeys need the app associated with the realm's passkey domain: an Associated Domains entry on iOS, and `assetlinks.json` plus the app's signing-key origin on Android (see [Server setup](./server-setup.md#passkeys)). The default screens then offer passkey login and registration. `kc.passkeys.registerNewPasskey(label: …)` registers one later for the signed-in user; if they signed in too long ago, it is refused until they step up.
@@ -214,7 +231,7 @@ On iOS, pass the APNs device token as hex with type `apns`. `PushApprovalsView` 
 - **Refresh tokens stay native.** Only the access token and ID token reach Dart. The refresh token stays in the Keychain or Keystore, the SDK refreshes natively, and there is deliberately no way to export it: third-party packages run in the same isolate and can read Dart memory, common persistence packages such as `shared_preferences` store plain text, and values end up in logs and crash reports. `Credentials.hasRefreshToken` tells you whether there is one.
 - **DPoP.** The plugin uses DPoP automatically, with a Secure Enclave or Keystore key where the device has one. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). Use `DPoPMode.hardware` if your policy requires a hardware key.
 - **Step-up.** `kc.authentication.stepUp(const LoginParameters(acrValues: '2'))` returns a flow that asks only for what the higher level needs.
-- **Logout.** `kc.credentialsManager.logout()` ends the session on the server and clears local credentials.
+- **Logout.** `kc.credentialsManager.logout()` revokes the refresh token, which ends the session on the server, and clears local credentials.
 
 ## Full guide
 

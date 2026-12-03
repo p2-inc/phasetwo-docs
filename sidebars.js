@@ -81,6 +81,7 @@ module.exports = {
         "securing-applications/native-apps/android",
         "securing-applications/native-apps/react-native",
         "securing-applications/native-apps/flutter",
+        "securing-applications/native-apps/web",
         "securing-applications/native-apps/browser-login",
       ],
     },
