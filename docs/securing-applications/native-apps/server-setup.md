@@ -123,6 +123,7 @@ Optional attributes:
 | Client | `native-auth.flow-alias` | Runs a different native flow for this client, for example a passkey-first flow. |
 | Realm | `native-auth.flow-alias` | Changes the realm's default native flow from `native`. |
 | Client | `native-auth.web-fallback-redirect-uri` | The redirect URI used for the browser fallback. Defaults to the first registered redirect URI without a wildcard. For a web app, set it to an exact callback on the app's origin (see [Web](./web.md#configure-the-client)). |
+| Client | `native-auth.web-sso-cookie` | `true` lets a web app sign the browser in to Keycloak's session after an embedded sign-in, from 0.6.0; `native-auth.web-sso-cookie-allow-without-dpop` set to `true` also allows sessions without DPoP (see [Web](./web.md#the-sso-cookie-session)). |
 | Realm | `native-auth.non-native-execution` | `redirect_to_web` sends logins that hit a browser-only execution to the browser instead of failing. |
 | Realm | `native-auth.passkey-registration-max-age` | How recently, in seconds, the user must have signed in to register a passkey or enroll for push after login. Default `300`. |
 

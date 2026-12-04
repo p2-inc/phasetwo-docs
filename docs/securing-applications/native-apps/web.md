@@ -310,7 +310,75 @@ Serve the callback page at the URI in `native-auth.web-fallback-redirect-uri`:
 </script>
 ```
 
-An embedded sign-in sets no Keycloak cookie in the browser, so Keycloak's page in the popup asks the user to sign in there too.
+An embedded sign-in sets no Keycloak cookie in the browser, so Keycloak's page in the popup asks the user to sign in there too. With the [SSO cookie session](#the-sso-cookie-session) on, it goes straight to the step instead.
+
+## The SSO cookie session
+
+:::note Available from 0.6.0
+The SSO cookie session needs the native authentication extensions and the web packages at 0.6.0 or later.
+:::
+
+By default an embedded sign-in signs in only your app: Keycloak's own pages, such as your other apps on the realm, the account console and the [browser fallback](#the-browser-fallback), don't know the user. The SSO cookie session signs the browser in to Keycloak too, for the same user session as your app, so those pages know the user without asking again.
+
+**For the best experience, put Keycloak on a custom domain that matches your app's domain**, for example `auth.example.com` for an app on `app.example.com`. The SDK then signs the browser in to Keycloak in the background right after the embedded sign-in, with no redirect and no popup. On Phase Two hosted Keycloak, serve Keycloak from a [custom domain](../../self-service/custom-domains.md) on your own domain; passkeys want the same setup.
+
+### Set it up
+
+On the client, set the attribute `native-auth.web-sso-cookie` to `true`. The client also needs `native-auth.web-fallback-redirect-uri` set to an exact callback on your app's origin, listed among its **Valid redirect URIs** (see [Configure the client](#configure-the-client)). Its origin is the only one Keycloak accepts SSO cookie requests from.
+
+```json
+"attributes": {
+  "pkce.code.challenge.method": "S256",
+  "native-auth.enabled": "true",
+  "native-auth.web-fallback-redirect-uri": "https://app.example.com/callback.html",
+  "native-auth.web-sso-cookie": "true"
+}
+```
+
+In the SDK, set `ssoCookie: "fetch"` and, optionally, `onSsoCookie` to learn the outcome:
+
+```ts
+const kc = KeycloakWeb.configure({
+  issuer: "https://auth.example.com/realms/{realm}",
+  clientId: "my-web-app",
+  ssoCookie: "fetch",
+  onSsoCookie: (result) => {
+    // { status: "set" }, or { status: "refused", reason: "cross_site_blocked" | <error code> }
+  },
+});
+```
+
+After each sign-in, sign-up or password reset, once `onResult` has run, the SDK exchanges a one-time code with Keycloak in a background `fetch`, checks that the browser kept Keycloak's cookie, and reports the outcome to `onSsoCookie`: `set`, or `refused` with a reason such as `cross_site_blocked`, `unauthorized_client` (the client setting is off) or `network_error`. The page doesn't move. `kc.setSsoCookie()` does the same on demand and resolves with the same result. A refusal never affects your app's own session.
+
+**Keep DPoP on**, which is the default. Keycloak issues the one-time code only to a DPoP-bound session, so a copied session value alone can't sign a browser in. If your app turns DPoP off, the client must also set `native-auth.web-sso-cookie-allow-without-dpop` to `true`; otherwise the SDK reports `refused` with `invalid_dpop_proof`.
+
+### Without a matching custom domain
+
+Keycloak's cookies live on Keycloak's host, and whether the browser keeps a cookie from a background request depends on the **site**: the scheme plus the registrable domain. Subdomains and ports don't count, so `auth.example.com` and `app.example.com` are the same site even though they are different hosts.
+
+| Keycloak | Your app | Same site? | `ssoCookie: "fetch"` |
+| --- | --- | --- | --- |
+| `auth.example.com` (custom domain) | `app.example.com` | Yes | `set` in every browser |
+| `auth.example.com` | `example.com` | Yes | `set` in every browser |
+| A provider's domain, for example `acme.keycloak-host.example` | `app.example.com` | No | Depends on the browser's third-party cookie rules |
+
+On another site, the browser treats Keycloak's cookie as a third-party cookie: Safari blocks it, Chrome keeps it while third-party cookies are allowed, and Firefox may keep it only in a partition for your app's site, where Keycloak's own pages don't see it. When the browser didn't keep it, the SDK reports `refused` with `cross_site_blocked` and never navigates on its own.
+
+Until Keycloak is on a matching custom domain, set the cookie in a top-level navigation, which every browser treats as first-party:
+
+- **Popup.** Call `kc.setSsoCookie({ mode: "popup" })` from a click, for example on an "Account settings" button that then opens the account console. A small popup sets the cookie and closes; the page stays. `ssoCookie: "popup"` also tries this right after a quick sign-in, while the click still counts.
+- **Redirect.** With `ssoCookie: "redirect"`, the page goes through Keycloak and back to your callback page after each sign-in, and the SDK restores the session and the URL the user was on. The app reloads once per sign-in, and it needs the default IndexedDB storage.
+
+```ts
+const result = await kc.setSsoCookie();
+if (result.status === "refused" && result.reason === "cross_site_blocked") {
+  // Offer a button whose click handler calls kc.setSsoCookie({ mode: "popup" })
+}
+```
+
+### Sign-out
+
+With `ssoCookie` set to any mode, `kc.signOut()` ends the whole Keycloak session, including every app that joined it through the browser, like keycloak-js `logout()`. Signing out in another app or the account console ends your app's session at its next refresh.
 
 ## Tokens, DPoP and sign-out
 
@@ -322,8 +390,8 @@ An embedded sign-in sets no Keycloak cookie in the browser, so Keycloak's page i
 
 - **DPoP.** The SDK binds the refresh token and the access token to its key, so a refresh token copied off the page is useless without it. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` and check the proof (see [Server setup](./server-setup.md#dpop)).
 - **Sessions.** An embedded sign-in creates a Keycloak user session on the server, and the stored refresh token keeps the user signed in across reloads until the realm's SSO idle or maximum lifetime ends that session. Refreshes are serialized across tabs, and every tab of the origin follows sign-in, refresh and sign-out. Configure `storage: "memory"` to keep nothing across reloads.
-- **Sign-out.** `kc.signOut()` revokes the refresh token, which ends the Keycloak session, and forgets the key.
-- **No browser single sign-on.** Because the embedded sign-in sets no Keycloak cookie, other apps and Keycloak's own pages don't see the session.
+- **Sign-out.** `kc.signOut()` revokes the refresh token, which ends the Keycloak session, and forgets the key. With the [SSO cookie session](#the-sso-cookie-session) on, it ends the whole Keycloak session.
+- **Browser single sign-on.** By default the embedded sign-in sets no Keycloak cookie, so other apps and Keycloak's own pages don't see the session. Turn on the [SSO cookie session](#the-sso-cookie-session) to share it.
 
 ## Full guide
 
