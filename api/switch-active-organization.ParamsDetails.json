@@ -1,1 +1,1 @@
-{"parameters":[{"in":"path","name":"realm","description":"realm name (not id!)","required":true,"schema":{"type":"string"},"style":"simple"}]}
+{"parameters":[{"in":"query","name":"tokens","description":"When false, only switch the active organization and return 204 with no tokens. Defaults to true. Ignored (always 204) when the realm's `switchOrganizationTokensEnabled` setting is false.","required":false,"schema":{"type":"boolean","default":true}},{"in":"path","name":"realm","description":"realm name (not id!)","required":true,"schema":{"type":"string"},"style":"simple"}]}
