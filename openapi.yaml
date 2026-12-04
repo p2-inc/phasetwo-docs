@@ -48,7 +48,7 @@ info:
     See [SDKs](https://phasetwo.io/docs/api/sdks/) for installation and examples.
   # The Phase Two API version (semver). The SDKs share it: every SDK release 0.X.*
   # implements API 0.X. Bump the minor in any PR that changes the API; CI checks this.
-  version: "0.3.0"
+  version: "0.4.0"
 servers:
   - url: "{baseUrl}/realms"
     variables:
