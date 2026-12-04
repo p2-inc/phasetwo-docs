@@ -2,7 +2,7 @@
 id: react-native
 title: Native Login for React Native
 sidebar_label: React Native
-description: Sign users in to Keycloak from a React Native or Expo app with your own screens using Phase Two's keycloak-native-react-native module, with passkeys, push approvals, DPoP and tokens kept in the Keychain or Android Keystore.
+description: Sign users in to Keycloak from a React Native or Expo app with your own screens using Phase Two's keycloak-native-react-native module, with passkeys, push approvals, organization selection, magic links, DPoP and tokens kept in the Keychain or Android Keystore.
 ---
 
 `@p2-inc/keycloak-native-react-native` signs users in to Keycloak with your app's own React Native screens. It is a New Architecture TurboModule over Phase Two's [iOS](./ios.md) and [Android](./android.md) SDKs: the native side runs the login protocol, keeps credentials in the Keychain or Android Keystore, holds the DPoP key in the Secure Enclave or Keystore, and runs the passkey, saved-password, browser and push ceremonies. JavaScript gets the login as a typed challenge model and default React screens that you can replace one challenge type at a time. An Expo config plugin does the native setup.
@@ -127,7 +127,7 @@ function Login({ onSignedIn }: { onSignedIn(): void }) {
 }
 ```
 
-The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, the native required actions, "try another way" choices, resend countdowns and the browser fallback. They ship in English and German and follow the device locale.
+The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, PIN codes, organization selection, emailed magic links, the native required actions, "try another way" choices, resend countdowns and the browser fallback. They ship in English and German and follow the device locale.
 
 ### Call your API
 
@@ -181,6 +181,23 @@ flow.release();
 
 `challenge.params` is typed per challenge type. An error on a challenge, such as a wrong password, comes back inline on the next set of challenges rather than as a thrown error. Passkey ceremonies and push enrollment run natively in one call, so WebAuthn material and device keys never pass through JavaScript.
 
+## Organizations and magic link
+
+Both need an optional server module and the matching Phase Two extension (see [Optional modules](./server-setup.md#optional-modules)).
+
+**Organization selection.** To let a user in several organizations choose one at sign-in, start the login with `prompt`; to sign in to a known organization without asking, pass its ID as `accountHint`:
+
+```ts
+const flow = await kc.authentication.startLogin({
+  scope: "openid profile",
+  prompt: "select_account", // or: accountHint: organizationId
+});
+```
+
+The default screens list the user's organizations with the active one preselected. Custom screens answer the `organization_select` challenge with `{ kind: "organizationSelect", organizationId }`.
+
+**Magic link.** When the flow offers a magic link, the default screens show "Email me a sign-in link" among the alternatives, send the link when the user asks, and wait until the user opens it, on the phone or on another device, with "Check now" and "Send another link". Custom screens answer the `magic_link` challenge with `{ kind: "magicLinkSend" }`, then with `{ kind: "magicLinkPoll" }` every `params.pollInterval` seconds, one at a time, until the flow moves on.
+
 ## Passkeys and saved passwords
 
 Passkeys need the app associated with the realm's passkey domain: an Associated Domains entry on iOS, and `assetlinks.json` plus the app's signing-key origin on Android (see [Server setup](./server-setup.md#passkeys)). The default screens then offer passkey login and registration. `kc.registerNewPasskey(label)` registers one later for the signed-in user; if they signed in too long ago, it is refused until they step up.
@@ -212,7 +229,7 @@ On iOS, pass the APNs device token as hex with `type: "apns"`. `<PushApprovalsSc
 - **Refresh tokens stay native.** Only the access token and ID token reach JavaScript. The refresh token stays in the Keychain or Keystore, the SDK refreshes natively, and there is deliberately no way to export it: every npm package in the app can read what JavaScript holds, AsyncStorage is plain text, developer tools and crash reporters capture values, and over-the-air updates can replace the JavaScript. If a backend or web view needs a session, have your server exchange tokens.
 - **DPoP.** The module uses DPoP automatically, with a Secure Enclave or Keystore key where the device has one. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). `kc.dpopKeyThumbprint()` returns the key's thumbprint, which resource servers compare with the token's `cnf.jkt`.
 - **Step-up.** `kc.authentication.stepUp({ acrValues: "2" })` returns a flow that asks only for what the higher level needs.
-- **Logout.** `kc.credentialsManager.logout()` ends the session on the server and clears local credentials.
+- **Logout.** `kc.credentialsManager.logout()` revokes the refresh token, which ends the session on the server, and clears local credentials.
 
 ## Full guide
 

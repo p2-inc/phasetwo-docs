@@ -2,7 +2,7 @@
 id: android
 title: Native Login for Android
 sidebar_label: Android
-description: Sign users in to Keycloak from an Android app with your own Jetpack Compose screens using Phase Two's Kotlin libraries, with passkeys, Credential Manager, push approvals over FCM, DPoP and Android Keystore token storage.
+description: Sign users in to Keycloak from an Android app with your own Jetpack Compose screens using Phase Two's Kotlin libraries, with passkeys, Credential Manager, push approvals over FCM, organization selection, magic links, DPoP and Android Keystore token storage.
 ---
 
 Phase Two's Android libraries sign users in to Keycloak with your app's own screens. They run the native login protocol, exchange the authorization code with PKCE, keep tokens in storage sealed by the Android Keystore, bind them to a Keystore key with DPoP, and run passkey, Credential Manager, browser fallback and push approval ceremonies. There are four libraries, all in the group `io.phasetwo.keycloak.nativeauth`:
@@ -39,9 +39,9 @@ dependencyResolutionManagement {
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-  implementation("io.phasetwo.keycloak.nativeauth:keycloak-native-android:0.3.0")
-  implementation("io.phasetwo.keycloak.nativeauth:keycloak-native-ui:0.3.0")    // default Compose screens
-  implementation("io.phasetwo.keycloak.nativeauth:keycloak-native-push:0.3.0")  // push approvals over FCM
+  implementation("io.phasetwo.keycloak.nativeauth:keycloak-native-android:0.5.0")
+  implementation("io.phasetwo.keycloak.nativeauth:keycloak-native-ui:0.5.0")    // default Compose screens
+  implementation("io.phasetwo.keycloak.nativeauth:keycloak-native-push:0.5.0")  // push approvals over FCM
 }
 ```
 
@@ -168,7 +168,7 @@ fun LoginScreen(kc: KeycloakNative) {
 }
 ```
 
-The imports are in the packages `io.phasetwo.keycloak.nativeauth.sdk.challenge` (`LoginParameters`, `NativeLoginFlow`) and `io.phasetwo.keycloak.nativeauth.sdk.ui` (`NativeLoginScreen`, `NativeLoginResult`). Create a new flow for each login attempt. The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, the native required actions, "try another way" choices, resend countdowns and the browser fallback. Their strings are in English and German and follow the app's locale.
+The imports are in the packages `io.phasetwo.keycloak.nativeauth.sdk.challenge` (`LoginParameters`, `NativeLoginFlow`) and `io.phasetwo.keycloak.nativeauth.sdk.ui` (`NativeLoginScreen`, `NativeLoginResult`). Create a new flow for each login attempt. The default screens cover usernames, passwords, passkeys, TOTP, email and SMS codes, recovery codes, push approvals, PIN codes, organization selection, emailed magic links, the native required actions, "try another way" choices, resend countdowns and the browser fallback. Their strings are in English and German and follow the app's locale.
 
 ### Call your API
 
@@ -206,6 +206,23 @@ step = flow.respond(ChallengeAnswer.Username(enteredUsername), challenge)
 
 A step is `Challenges` (render the choices in server order and answer one), `Authorized` (store the credentials), or `RedirectToWeb` (finish in the browser with `kc.webFallback().complete(request, flow)`). An error on a challenge, such as a wrong password, comes back inline on the next set of challenges rather than as a thrown error.
 
+## Organizations and magic link
+
+Both need an optional server module and the matching Phase Two extension (see [Optional modules](./server-setup.md#optional-modules)).
+
+**Organization selection.** To let a user in several organizations choose one at sign-in, start the login with `prompt`; to sign in to a known organization without asking, pass its ID as `accountHint`:
+
+```kotlin
+val flow = kc.authentication().startLogin(
+  LoginParameters(scope = "openid profile", prompt = "select_account")
+)
+// or: LoginParameters(scope = "openid profile", accountHint = organizationId)
+```
+
+The default screens list the user's organizations with the active one preselected. Custom screens answer the `ChallengeType.OrganizationSelect` challenge with `ChallengeAnswer.OrganizationSelect(organization.id)`.
+
+**Magic link.** When the flow offers a magic link, the default screens show "Email me a sign-in link" among the alternatives, send the link when the user asks, and wait until the user opens it, on the phone or on another device. Custom screens answer `ChallengeAnswer.MagicLinkSend` to send the link, then call `flow.pollMagicLink(challenge)`, a suspend function that checks at the server's interval and returns once the link is opened or expires.
+
 ## Passkeys and saved passwords
 
 Passkeys go through Credential Manager, which needs a Google account and a screen lock on the device. Android only lets an app use passkeys for a domain that vouches for it: serve `assetlinks.json` on the realm's passkey domain and add the app's signing-key origin to the realm's passkey policy (see [Server setup](./server-setup.md#passkeys)). The default screens then offer passkey login and registration. To register a passkey later, from a settings screen:
@@ -236,7 +253,7 @@ val pending = push.pendingApprovals()
 - **Storage.** `KeystoreSecureStore` seals credentials with a Keystore key and keeps them out of backups. To require user authentication for the tokens, pass your own `SecureStore` as `credentialsStore`.
 - **DPoP.** With `hardwareKeys` set, the SDK uses DPoP automatically with a Keystore key, in StrongBox when the device has one, and a software key otherwise. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). Use `DPoPMode.HARDWARE` if your policy requires a hardware key.
 - **Step-up.** `kc.authentication().stepUp(acrValues = "2")` returns a flow that asks only for what the higher level needs. Drive it like a login, or pass it to `NativeLoginScreen`, and store the new credentials.
-- **Logout.** `kc.credentialsManager().logout()` ends the session on the server and clears local credentials, even when offline.
+- **Logout.** `kc.credentialsManager().logout()` revokes the refresh token, which ends the session on the server, and clears local credentials, even when offline.
 
 ## Full guide
 
