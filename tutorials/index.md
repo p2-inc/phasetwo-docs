@@ -129,8 +129,9 @@ protocols:
 4. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
    getting directory attributes into the token
 
-[Social login with Google, GitHub and Apple](/tutorials/identity-providers/social-login/)
-builds on the same track. SAML federation is still to come. *(Coming soon.)*
+[Social login with Google, GitHub and Apple](/tutorials/identity-providers/social-login/) and
+[Keycloak as a SAML service provider](/tutorials/identity-providers/saml-sp/) build on the same
+track.
 
 **Federating an external identity provider** — what crosses the boundary from their IdP
 into your realm, and what silently does not:
@@ -138,11 +139,13 @@ into your realm, and what silently does not:
 1. [Add Google, GitHub and Apple social login](/tutorials/identity-providers/social-login/) —
    the two that are built in, the one that is not, and the Apple secret that expires
 2. [Keycloak identity provider mappers: map external IdP claims](/tutorials/identity-providers/attribute-mapping/)
-3. [Connect Microsoft Entra ID as a Keycloak identity provider](/tutorials/identity-providers/entra-id/) —
+3. [Configure Keycloak as a SAML service provider](/tutorials/identity-providers/saml-sp/) —
+   the three URLs the other side needs, and the principal setting that fails without an error
+4. [Connect Microsoft Entra ID as a Keycloak identity provider](/tutorials/identity-providers/entra-id/) —
    OIDC and SAML, and the tenant authority that breaks the login on the way back
-4. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
+5. [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
    the second hop, from the local user record into your application's token
-5. [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — the rule that
+6. [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — the rule that
    decides whether an imported attribute is kept at all
 
 Okta connections build on the same mappers. *(Coming soon.)*
