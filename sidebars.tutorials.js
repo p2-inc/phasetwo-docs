@@ -36,6 +36,7 @@ module.exports = {
         "identity-providers/social-login",
         "identity-providers/ldap",
         "identity-providers/attribute-mapping",
+        "identity-providers/saml-sp",
         "identity-providers/entra-id",
       ],
     },

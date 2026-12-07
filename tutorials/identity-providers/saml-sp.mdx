@@ -1,0 +1,402 @@
+---
+id: saml-sp
+title: "Configure Keycloak as a SAML Service Provider"
+description: Configure Keycloak as a SAML service provider against any SAML 2.0 IdP — the three URLs to hand over, the principal setting that fails silently, and tested errors.
+keywords:
+  - keycloak saml
+  - configuring keycloak as a saml service provider
+  - saml as an sp in keycloak
+  - keycloak saml identity provider
+  - keycloak saml broker
+  - keycloak principal type attribute
+difficulty: intermediate
+time: 40 minutes
+keycloak_version: "26.8.2"
+prerequisites:
+  - Docker
+  - A Keycloak admin login
+  - Comfort with `curl` and `kcadm.sh`
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Configure Keycloak as a SAML Service Provider
+
+Keycloak acts as a SAML **service provider** when you add a **SAML v2.0 identity provider**
+to a realm. Keycloak then generates the `AuthnRequest`, consumes the IdP's assertion, and
+turns the result into a local user that your applications reach over OIDC. There are exactly
+three values the other side needs, and for a realm named `app` on `localhost:8080` they are:
+
+| What the IdP asks for | Value |
+|---|---|
+| **Entity ID** / Audience | `http://localhost:8080/realms/app` |
+| **ACS URL** / Reply URL | `http://localhost:8080/realms/app/broker/<alias>/endpoint` |
+| **Single Logout URL** | `http://localhost:8080/realms/app/broker/<alias>/endpoint` |
+
+`<alias>` is the identity provider alias you choose. Keycloak publishes all of it as SP
+metadata at `/realms/<realm>/broker/<alias>/endpoint/descriptor`, so in practice you send a
+URL rather than three fields.
+
+:::info Tested against
+
+Keycloak **26.8.2** (`quay.io/keycloak/keycloak:26.8.2 start-dev`) on **2026-12-07**, brokered
+against a SimpleSAMLphp lab IdP. Every status code, error string, log line and decoded XML
+below was read off that pair of running containers. Option *meanings* come from Keycloak's
+[SAML v2.0 identity providers](https://www.keycloak.org/docs/latest/server_admin/index.html#_identity_broker_saml)
+reference — this page is about what each one does to the wire and what breaks.
+
+:::
+
+## Keycloak as the SP, or Keycloak as the IdP?
+
+"Keycloak and SAML" means two opposite configurations, and the admin console puts them in
+different places. Pick the row you are actually in before reading further.
+
+| You want | Keycloak is | Configure | Lives under |
+|---|---|---|---|
+| Your users to sign in **from** a corporate IdP | the **SP** | an identity provider, `saml` | Identity providers |
+| A third-party app to sign in **to** Keycloak | the **IdP** | a client, `saml` protocol | Clients |
+| Both, in one hop (bridge SAML to OIDC) | both | an identity provider, plus OIDC clients | Both |
+
+This page is the first row. The third row is the same configuration read end to end: once the
+SAML identity provider is in place, your own applications keep speaking OIDC and never learn
+that SAML exists.
+
+## A lab you can run in two minutes
+
+Two containers, no inter-container traffic — the SAML messages travel through the browser, so
+published ports are enough.
+
+```bash
+docker rm -f kc idp 2>/dev/null
+
+docker run -d --name kc --memory 1536m -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev
+
+docker run -d --name idp --memory 512m -p 127.0.0.1:8081:8080 \
+  -e SIMPLESAMLPHP_SP_ENTITY_ID=http://localhost:8080/realms/app \
+  -e SIMPLESAMLPHP_SP_ASSERTION_CONSUMER_SERVICE=http://localhost:8080/realms/app/broker/saml/endpoint \
+  -e SIMPLESAMLPHP_SP_SINGLE_LOGOUT_SERVICE=http://localhost:8080/realms/app/broker/saml/endpoint \
+  kristophjunge/test-saml-idp:1.15
+```
+
+```bash
+K="docker exec kc /opt/keycloak/bin/kcadm.sh"
+$K config credentials --server http://localhost:8080 \
+  --realm master --user admin --password admin
+$K create realms -s realm=app -s enabled=true
+```
+
+The lab IdP signs with RSA-SHA1 out of the box, which Keycloak on Java 17+ will not accept —
+see the troubleshooting table. Switch it to SHA-256 now rather than debugging it later:
+
+```bash
+docker exec idp sed -i \
+  "s|//'signature.algorithm'|'signature.algorithm'|" \
+  /var/www/simplesamlphp/metadata/saml20-idp-hosted.php
+docker restart idp
+```
+
+Use `http://localhost:8080`, never `http://127.0.0.1:8080`. With no `KC_HOSTNAME` set,
+Keycloak derives every public URL — including the entity ID it puts in `<saml:Issuer>` — from
+the request's host header, and the two spellings produce two different SAML identities for the
+same realm. The lab IdP does the same thing, which is why its entity ID below says `localhost`.
+New to the CLI? See [`kcadm.sh`](/tutorials/getting-started/admin-cli/).
+
+## Step 1 — import the IdP metadata, and know what it left blank
+
+Never type the IdP's endpoints by hand. Fetch its metadata and let Keycloak parse it. In the
+admin console this is **Identity providers → SAML v2.0 → Import config from file**; over the
+API it is one multipart call:
+
+```bash
+curl -s http://localhost:8081/simplesaml/saml2/idp/metadata.php -o idp-metadata.xml
+
+curl -s -X POST "http://localhost:8080/admin/realms/app/identity-provider/import-config" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "providerId=saml" -F "file=@idp-metadata.xml"
+```
+
+That returned 17 keys, and the ones worth reading are these:
+
+```json
+{
+  "idpEntityId": "http://localhost:8081/simplesaml/saml2/idp/metadata.php",
+  "singleSignOnServiceUrl": "http://localhost:8081/simplesaml/saml2/idp/SSOService.php",
+  "singleLogoutServiceUrl": "http://localhost:8081/simplesaml/saml2/idp/SingleLogoutService.php",
+  "nameIDPolicyFormat": "urn:oasis:names:tc:SAML:2.0:nameid-format:transient",
+  "validateSignature": "true",
+  "signingCertificate": "MIIDXTCC…",
+  "postBindingResponse": "false",
+  "postBindingAuthnRequest": "false",
+  "wantAuthnRequestsSigned": "false",
+  "enabledFromMetadata": "true"
+}
+```
+
+Three of those are traps rather than settings.
+
+- **`nameIDPolicyFormat` is copied from the first `<md:NameIDFormat>` in the IdP's metadata**,
+  not chosen for you. This IdP advertises `transient`, so that is what landed — and §3 shows
+  what happens next.
+- **`postBindingResponse` and `postBindingAuthnRequest` came back `false`** because this IdP
+  lists its HTTP-Redirect binding first. A Redirect-bound `Response` is rare in the wild and
+  size-limited; most IdPs will POST regardless. Set both to `true` unless you know otherwise.
+- **`signingCertificate` is a pasted copy.** It will expire or rotate, and nothing in Keycloak
+  warns you. The alternative is below.
+
+Nothing here sets the principal, the mappers, or the sync mode. Those four are the whole job.
+
+## Step 2 — give the IdP Keycloak's side
+
+Create the provider, then read back the SP metadata Keycloak now publishes:
+
+```bash
+$K create identity-provider/instances -r app \
+  -s alias=saml -s providerId=saml -s enabled=true \
+  -s 'displayName=Corporate SAML' \
+  -s 'config.idpEntityId=http://localhost:8081/simplesaml/saml2/idp/metadata.php' \
+  -s 'config.singleSignOnServiceUrl=http://localhost:8081/simplesaml/saml2/idp/SSOService.php' \
+  -s 'config.singleLogoutServiceUrl=http://localhost:8081/simplesaml/saml2/idp/SingleLogoutService.php' \
+  -s 'config.entityId=http://localhost:8080/realms/app' \
+  -s config.validateSignature=true \
+  -s "config.signingCertificate=$CERT" \
+  -s config.postBindingResponse=true \
+  -s config.postBindingAuthnRequest=true \
+  -s config.wantAssertionsSigned=true \
+  -s config.principalType=ATTRIBUTE -s config.principalAttribute=uid \
+  -s config.syncMode=FORCE
+```
+
+```bash
+curl -s http://localhost:8080/realms/app/broker/saml/endpoint/descriptor
+```
+
+Hand that URL over and you are done with this half. Two things about what it contains:
+
+**It carries no certificate until you ask for one.** With `wantAuthnRequestsSigned=false` the
+descriptor has no `<md:KeyDescriptor>` at all. Setting `wantAuthnRequestsSigned=true` adds a
+`use="signing"` key; adding `wantAssertionsEncrypted=true` adds a second, `use="encryption"`.
+An IdP that demands a signing certificate at import time is telling you to set the first one.
+
+**Leaving the NameID format blank emits an empty element.** With `nameIDPolicyFormat` unset the
+descriptor contains a literal `<md:NameIDFormat></md:NameIDFormat>`, which some IdPs reject on
+upload. Set the format explicitly — and `persistent` is what Keycloak requests anyway when the
+field is empty, as the decoded request in §5 shows.
+
+## Step 3 — the principal setting, and the two ways it fails silently
+
+This is where a SAML broker goes wrong, and both failures are quiet.
+
+**Principal type takes three values and they are not the ones in the console labels.** The enum
+in `26.8.2` is `SUBJECT`, `ATTRIBUTE`, `FRIENDLY_ATTRIBUTE`. Keycloak parses the stored string
+and **falls back to `SUBJECT` on anything it does not recognise** — no validation error, no
+warning in the log. Writing `principalType=ATTRIBUTE_NAME` through the API or Terraform is
+accepted, stored, and read back verbatim in the admin API, and at login time the NameID is used
+anyway. With a transient NameID the symptom is a user whose username is
+`_a78fe0cbc7423cea8f5ee1972b1c12bad4c4ed4887`, and a *new* one on every single login.
+
+| `principalType` | Principal becomes | Needs |
+|---|---|---|
+| `SUBJECT` (default) | the `<saml:NameID>` value | a `persistent` NameID, or you get a new user per login |
+| `ATTRIBUTE` | first value of the attribute whose `Name` matches | `principalAttribute` |
+| `FRIENDLY_ATTRIBUTE` | first value matching `FriendlyName` | `principalAttribute` |
+
+**A transient NameID policy is refused outright, and the message misreads.** Keycloak will not
+save a SAML provider whose `nameIDPolicyFormat` is transient while the principal is the subject:
+
+```
+HTTP 400
+{"errorMessage":"Can not have Transient NameID Policy Format together with SUBJECT Principal Type"}
+```
+
+That is correct and sensible — a transient identifier is deliberately new on every login, so it
+cannot identify a returning user. The trap is that the message names `SUBJECT` *whatever you
+set*, because an unparseable value already became `SUBJECT` before the check ran. On 26.8.2,
+`ATTRIBUTE_NAME` and `ATTRIBUTE_FRIENDLY_NAME` both produce that error; `ATTRIBUTE` saves.
+
+So, two paths out of an IdP that only issues transient NameIDs:
+
+```bash
+# Use a stable attribute as the principal — transient NameID is then fine
+$K update identity-provider/instances/saml -r app \
+  -s config.principalType=ATTRIBUTE -s config.principalAttribute=uid
+```
+
+```bash
+# Or ask for a persistent NameID and keep the subject as the principal
+$K update identity-provider/instances/saml -r app \
+  -s config.principalType=SUBJECT \
+  -s 'config.nameIDPolicyFormat=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent'
+```
+
+Prefer the first when the IdP publishes a stable opaque id (`uid`, `objectidentifier`,
+`employeeNumber`). The principal becomes the federated link — after a successful login the
+user's federated identity reads `{"identityProvider": "saml", "userId": "1", "userName": "1"}`,
+and that `userId` is what matches a returning person to their account. **Do not use email for
+it.** Email changes; when it does, the link breaks and the next login creates a second account.
+
+Set the *username* separately with a template mapper, which leaves the link on `uid`:
+
+```bash
+$K create identity-provider/instances/saml/mappers -r app \
+  -s name=username -s identityProviderAlias=saml \
+  -s identityProviderMapper=saml-username-idp-mapper \
+  -s 'config.template=${ATTRIBUTE.email}' -s config.target=LOCAL -s config.syncMode=INHERIT
+```
+
+One more reason to care which attribute you pick: a numeric id arrives as a username and hits
+the user profile's own validator. Logging in with `uid=1` as the principal and no template
+mapper stopped at the profile form with **"Length must be between 3 and 255."** — a confusing
+place to meet a validation rule.
+
+## Step 4 — map the attributes, or watch them disappear
+
+A SAML assertion carrying three attributes imports **none** of them by default. Add one
+Attribute Importer per attribute you want:
+
+```bash
+$K create identity-provider/instances/saml/mappers -r app \
+  -s name=email -s identityProviderAlias=saml \
+  -s identityProviderMapper=saml-user-attribute-idp-mapper \
+  -s 'config."attribute.name"=email' -s 'config."user.attribute"=email' \
+  -s config.syncMode=INHERIT
+```
+
+`user.attribute` takes `email`, `firstName` and `lastName` to reach the built-in user
+properties; any other name writes a custom attribute. Group membership becomes a role with a
+second mapper type:
+
+```bash
+$K create identity-provider/instances/saml/mappers -r app \
+  -s name=staff-role -s identityProviderAlias=saml \
+  -s identityProviderMapper=saml-role-idp-mapper \
+  -s 'config."attribute.name"=eduPersonAffiliation' \
+  -s 'config."attribute.value"=group1' -s config.role=staff -s config.syncMode=INHERIT
+```
+
+**Then the part that costs an afternoon.** Mapping `eduPersonAffiliation` to a custom
+`affiliation` attribute and logging in produced a user with `"attributes": null` — the value was
+accepted by the mapper and dropped on write, with nothing in the log. The realm's declarative
+user profile declares only `username`, `email`, `firstName`, `lastName`, and its
+`unmanagedAttributePolicy` is unset, which means **disabled**. Anything not declared is
+discarded. Either declare the attribute in the user profile, or:
+
+```bash
+$K update users/profile -r app -s unmanagedAttributePolicy=ENABLED
+```
+
+The same login then wrote `"attributes": {"affiliation": ["group1"]}`. Built-in properties were
+never affected, which is exactly why this is easy to miss — email arrives, your custom attribute
+does not. [Managed vs unmanaged attributes](/tutorials/users/user-profile/) covers the policy
+values; [identity provider mappers](/tutorials/identity-providers/attribute-mapping/) covers
+sync modes and what each mapper type can read.
+
+## Step 5 — verify it worked
+
+Start a login against any OIDC client in the realm and follow the redirect. Keycloak's
+`AuthnRequest`, base64-decoded and inflated out of the `SAMLRequest` parameter, is the
+authoritative record of what your settings actually did:
+
+```xml
+<samlp:AuthnRequest
+    AssertionConsumerServiceURL="http://localhost:8080/realms/app/broker/saml/endpoint"
+    Destination="http://localhost:8081/simplesaml/saml2/idp/SSOService.php"
+    ForceAuthn="false"
+    ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Version="2.0">
+  <saml:Issuer>http://localhost:8080/realms/app</saml:Issuer>
+  <samlp:NameIDPolicy AllowCreate="true"
+    Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"/>
+</samlp:AuthnRequest>
+```
+
+Four of those fields answer a question people guess at:
+
+| Setting | What changed on the wire |
+|---|---|
+| `nameIDPolicyFormat` unset | `NameIDPolicy Format="…:persistent"` — **blank is not "omit"** |
+| `allowCreate=false` | `AllowCreate="false"`; default sends `"true"` |
+| `postBindingResponse` | the request's `ProtocolBinding` — this is the **response** binding you are asking the IdP to use |
+| `postBindingAuthnRequest` | whether Keycloak answers 302 with a `SAMLRequest` query parameter or 200 with an auto-submitting form |
+| `wantAuthnRequestsSigned=true` | adds `SigAlg` and `Signature` query parameters (Redirect) or an embedded `<ds:Signature>` (POST) |
+| `signatureAlgorithm=RSA_SHA512` | `SignatureMethod Algorithm="…#rsa-sha512"` inside that signature |
+
+Finish the login. A first-time user lands on the profile form with the username and email
+pre-filled from the principal and the mappers, and after submitting it the realm holds the
+user, the federated link and the mapped role:
+
+```bash
+$K get users -r app --fields username,email,attributes
+$K get "users/$ID/federated-identity" -r app
+$K get "users/$ID/role-mappings/realm" -r app --fields name
+```
+
+Our run ended with `username: user1@example.com`, `attributes: {"affiliation": ["group1"]}`,
+federated identity `userId: "1"`, and realm roles `["staff", "default-roles-app"]`. If all four
+are right, the broker is correct — not just "the login worked".
+
+## Troubleshooting: five failures and the log line that names each
+
+Keycloak shows the user the same page for every one of these — **"We are sorry… Invalid
+requester"** or **"Invalid signature in response from identity provider."** The browser tells
+you nothing. The server log and the event both do, so read those first.
+
+| Symptom in the log | Event | Cause | Fix |
+|---|---|---|---|
+| `Response Issuer validation failed: expected X, actual Y` | `invalid_saml_response` | `idpEntityId` does not match `<saml:Issuer>` | Copy the entity ID out of the IdP metadata, exactly |
+| `Invalid signature on document` | `invalid_signature` | wrong `signingCertificate`, or the IdP rotated it | Re-import metadata, or switch to the metadata URL below |
+| `It is forbidden to use algorithm …#rsa-sha1 when secure validation is enabled` | `invalid_signature` | the IdP signs with RSA-SHA1 | Move the **IdP** to RSA-SHA256; Java 17+ refuses SHA-1 and Keycloak exposes no switch |
+| `no principal in assertion; expected: ATTRIBUTE(employeeNumber)` | `invalid_saml_response` | `principalAttribute` names an attribute the IdP does not send | Decode a real assertion and read its `<saml:Attribute Name=…>` values |
+| Login succeeds, username is a long random string | *(none)* | `principalType` was an unrecognised string and silently became `SUBJECT` | Use `ATTRIBUTE`, not `ATTRIBUTE_NAME` |
+
+The RSA-SHA1 row is the one that surprises people, because it is not a Keycloak policy — the
+JDK rejects the signature before Keycloak sees it, so the stack trace is full of
+`javax.xml.crypto` frames and mentions no IdP at all. Fixing it on the Keycloak side is not an
+option worth hunting for. Have the IdP sign with SHA-256.
+
+## Before you call it production
+
+- **Stop pasting certificates.** Set `useMetadataDescriptorUrl=true` with a
+  `metadataDescriptorUrl` and Keycloak fetches and caches the IdP's signing key, so a rotation
+  does not become an outage. It refuses to save with one and not the other:
+  `useMetadataDescriptorUrl needs a non-empty URL for metadataDescriptorUrl`. Note that
+  **Keycloak** fetches that URL, from the server — not your browser — so it has to be reachable
+  from the pod, not from your laptop.
+- **Set `entityId` explicitly** rather than inheriting the realm URL. Hostname changes, proxy
+  rewrites and a `KC_HOSTNAME` edit all move the default, and every one of them silently breaks
+  an audience check the IdP will not explain.
+- **Turn on `validateSignature` and `wantAssertionsSigned`.** The first is the one that matters:
+  without it, any party that can reach the ACS endpoint can assert any identity.
+- **Decide `syncMode` on purpose.** `IMPORT` writes the user once and never again; `FORCE`
+  re-applies mappers on every login. An IdP that is the source of truth for group membership
+  wants `FORCE`, or a revoked group keeps its role forever.
+- **Check `firstBrokerLoginFlowAlias`.** The default flow shows the profile form and can link to
+  an existing local account by email, which is a real account-takeover surface if the IdP does
+  not verify email addresses.
+
+### When Keycloak should not be the SP
+
+If the only thing on the far side is one corporate IdP and one application, you are adding a
+hop. Brokering earns its keep when you have several applications, or more than one IdP, or need
+to normalise claims from IdPs that disagree about what a group is. With a single app and a
+single IdP, integrating SAML in the application is less infrastructure — and
+[logout](/tutorials/sessions/oidc-logout/) is simpler with one session instead of two.
+
+## Next steps
+
+- [Keycloak identity provider mappers: map external IdP claims](/tutorials/identity-providers/attribute-mapping/) —
+  sync modes, nested values, and what a mapped attribute does to a token.
+- [Connect Microsoft Entra ID as a Keycloak identity provider](/tutorials/identity-providers/entra-id/) —
+  the same broker against a specific tenant, in both OIDC and SAML.
+- [Keycloak realm keys and rotation](/tutorials/admin/realm-keys/) — the keypair that signs the
+  `AuthnRequest` and the SP metadata you just published.
+- [Keycloak identity provider](/docs/keycloak/idp/) brokering — the model behind all of this, and
+  what Keycloak does with the account after the external IdP vouches for it.
+- Official reference:
+  [SAML v2.0 identity providers](https://www.keycloak.org/docs/latest/server_admin/index.html#_identity_broker_saml)
+  and
+  [Integrating identity providers](https://www.keycloak.org/docs/latest/server_admin/index.html#_identity_broker).
+- Clean up: `docker rm -f kc idp`.
+
+<ProductionNote />
