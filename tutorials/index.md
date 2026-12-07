@@ -192,8 +192,9 @@ server has to check before trusting one:
 1. [Get a Keycloak token and read every claim](/tutorials/getting-started/your-first-token/)
 2. [Validating Keycloak tokens in any backend](/tutorials/securing-applications/validating-tokens/)
 3. [Secure an MCP server with Keycloak](/tutorials/emerging/mcp-server-auth/)
-
-Token exchange and agent delegation build on the same audience rules. *(Coming soon.)*
+4. [Keycloak token exchange, properly](/tutorials/sessions/token-exchange/) — how a
+   service, or an agent, gets a token of its own to make that call, and the `act` claim
+   that says who is really asking
 
 **Extending Keycloak with your own code** — when the configuration runs out, a provider jar
 is the next step:

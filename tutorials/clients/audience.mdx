@@ -400,7 +400,9 @@ audience=billing-api     -> access aud : "billing-api"
 So the rule for a service-to-service hop is: configure the audience on the **service that
 makes the call**, then pass `audience=` to narrow each exchanged token to the single hop it
 is for. The requesting client must be confidential and have **Standard token exchange**
-enabled; a public client cannot exchange at all.
+enabled; a public client cannot exchange at all. The rest of it — the errors, what the
+exchanged token inherits, and the two ways exchange widens access rather than narrowing it —
+is [Keycloak token exchange, properly](/tutorials/sessions/token-exchange/).
 
 ## Step 8: the ID token, and when not to touch it
 
