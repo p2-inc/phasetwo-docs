@@ -195,6 +195,14 @@ server has to check before trusting one:
 
 Token exchange and agent delegation build on the same audience rules. *(Coming soon.)*
 
+**Issuing verifiable credentials** — the emerging standards track, where Keycloak hands a
+user something they can present elsewhere without you being asked about it:
+
+1. [Keycloak as an OID4VCI verifiable credential issuer](/tutorials/emerging/oid4vci-issuer/)
+   — SD-JWT credentials end to end, obtained with `curl` and verified offline
+
+Acting as a verifier (OID4VP) is still experimental upstream. *(Coming soon.)*
+
 **Extending Keycloak with your own code** — when the configuration runs out, a provider jar
 is the next step:
 
