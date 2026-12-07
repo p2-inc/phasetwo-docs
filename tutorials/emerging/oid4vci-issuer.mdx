@@ -1,0 +1,673 @@
+---
+id: oid4vci-issuer
+title: "Keycloak as an OID4VCI Verifiable Credential Issuer"
+description: Configure Keycloak 26.8.2 to issue SD-JWT verifiable credentials over OID4VCI, obtain one with curl instead of a wallet, and verify it offline. Every failure mode tested.
+keywords:
+  - keycloak oid4vci
+  - keycloak verifiable credential issuer
+  - keycloak openid4vci
+  - keycloak sd-jwt vc
+  - oid4vc-vci feature
+  - keycloak credential endpoint
+difficulty: advanced
+time: 60 minutes
+keycloak_version: "26.8.2"
+prerequisites:
+  - Docker
+  - "`curl`, `jq` and `openssl`"
+  - Python 3.9 or newer with the `cryptography` package
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak as an OID4VCI verifiable credential issuer
+
+**To make Keycloak an OID4VCI verifiable credential issuer you have to turn the feature on
+twice, give it a signing key it will actually accept, and grant each user an entitlement to
+the credential type.** Start the server with `--features=oid4vc-vci`, set
+`verifiableCredentialsEnabled` on the realm, load an EC signing key whose leaf certificate is
+**not** self-signed, define the credential type as a client scope with `protocol: oid4vc`,
+enable `oid4vci.enabled` on a client, and `POST` the credential type to
+`/admin/realms/{realm}/users/{id}/vc/credentials`. Miss any one of those and you get a
+different error, four of which look like something else.
+
+The last two are the ones that cost time. A realm key Keycloak generates for you is
+self-signed, and SD-JWT VC issuance rejects it outright — so the default credential format
+cannot be issued with the default key. And a user with the right scope, the right client and
+a valid token still cannot get a credential until an administrator has entitled them to that
+credential *type*.
+
+<!-- truncate -->
+
+:::info Tested against
+Keycloak **26.8.2** (`quay.io/keycloak/keycloak:26.8.2`), `start-dev` with the default H2
+database, on **2026-12-07**. Every status code, error string, claim and count below is copied
+from a real run. The official
+[Server Administration Guide chapter](https://www.keycloak.org/docs/latest/server_admin/index.html#_oid4vci)
+documents the Admin Console click-path; this page is the scripted version, the parts the
+console hides, and what breaks.
+:::
+
+## Who implements what
+
+OID4VCI splits the work between three parties, and Keycloak is only one of them.
+
+| Role | Who | What Keycloak 26.8.2 does |
+|---|---|---|
+| Issuer | **Keycloak** | Signs credentials, serves issuer metadata, nonce and credential endpoints |
+| Holder | A wallet | Not Keycloak's job — it holds the key, builds the proof, stores the credential |
+| Verifier | A relying party | Not Keycloak's job, and **not implemented here**: acting as an OID4VP verifier is a separate, still-experimental feature |
+
+| Capability | Status on 26.8.2 |
+|---|---|
+| SD-JWT VC (`dc+sd-jwt`) issuance | Preview, the default format |
+| JWT VC (`jwt_vc_json`) issuance | Preview |
+| mdoc / mDL | Experimental, separate flag (`oid4vc-mdoc`) |
+| Authorization code grant | Preview, works |
+| Pre-authorized code grant | Separate flag (`oid4vc-vci-preauth-code`) |
+| Credential status list for revocation | **Not implemented** — see [revocation](#what-revocation-does-and-does-not-do) |
+
+Preview means it is off by default, not fully supported, and may change between releases
+without a compatibility guarantee. Everything below is a preview feature.
+
+## Step 1: Build a signing key Keycloak will accept
+
+Do this before starting the server, because the keystore has to exist at a path the server
+can read.
+
+SD-JWT VC issuance in Keycloak follows the OpenID4VC High Assurance Interoperability Profile,
+which requires the issuer to publish an X.509 chain in the `x5c` header and forbids a
+self-signed leaf. Every key Keycloak generates for a realm is self-signed. So you need a key
+from outside.
+
+```bash
+mkdir -p keys && cd keys
+
+# A root CA. In production this is your real PKI; here it stands in for it.
+openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+openssl req -x509 -new -key ca.key -sha256 -days 3650 \
+  -subj "/CN=Example Issuer Root CA" -out ca.crt
+
+# The credential signing key, and a leaf certificate signed by that CA.
+openssl ecparam -name prime256v1 -genkey -noout -out leaf.key
+openssl req -new -key leaf.key -subj "/CN=vc.example.com" -out leaf.csr
+printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n' > leaf.ext
+openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -days 825 -sha256 -extfile leaf.ext -out leaf.crt
+
+# Leaf first, CA second. Keycloak strips the self-signed root from x5c itself.
+openssl pkcs12 -export -inkey leaf.key -in leaf.crt -certfile ca.crt \
+  -name vc-signing -out vc-keystore.p12 -passout pass:keystorepw
+chmod 644 vc-keystore.p12
+cd ..
+```
+
+**P-256 and ES256**, not RSA. The profile expects elliptic curve, and a wallet that supports
+one algorithm supports this one.
+
+### Where the keystore has to live
+
+The `java-keystore` key provider will not load a file from anywhere you like. Keycloak
+resolves the path inside a **per-realm directory** under the data directory — for a realm
+named `vc` that is `${kc.home.dir}/data/vc/`. Point it outside and the component API answers:
+
+```
+Keystore file /opt/keycloak/keys/vc-keystore.p12 is not under the realm directory /opt/keycloak/data/vc
+```
+
+So mount the keystore into that directory and refer to it by a bare filename. (The directory
+is configurable with `--spi-keys--java-keystore--keystores-path`, which is worth knowing when
+your realm name is not a legal path component.)
+
+## Step 2: Start the server with the feature on
+
+```bash
+docker run -d --name kc --memory 1536m -p 127.0.0.1:8080:8080 \
+  -v "$PWD/keys:/opt/keycloak/data/vc:ro" \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev --features=oid4vc-vci
+```
+
+The startup log confirms it in one line:
+
+```
+INFO  [org.keycloak.common.Profile] (main) Preview features enabled: oid4vc-vci:v1
+```
+
+That flag is necessary and not sufficient. Ask the master realm for its issuer metadata now
+and you get:
+
+```console
+$ curl -s -w " [HTTP %{http_code}]\n" \
+    http://localhost:8080/realms/master/.well-known/openid-credential-issuer
+{"error":"OID4VCI functionality is disabled for this realm"} [HTTP 404]
+```
+
+**OID4VCI is a per-realm switch on top of the server flag.** In the Admin Console it is
+*Realm settings → General → Verifiable Credentials*. Over the REST API it is a top-level field
+on the realm representation, `verifiableCredentialsEnabled`, not a realm attribute — which is
+the kind of thing you only find out by diffing a realm export.
+
+## Step 3: Create the realm and load the key
+
+```bash
+KC=http://localhost:8080
+AT=$(curl -s -X POST "$KC/realms/master/protocol/openid-connect/token" \
+      -d grant_type=password -d client_id=admin-cli \
+      -d username=admin -d password=admin | jq -r .access_token)
+H=(-H "Authorization: Bearer $AT" -H 'Content-Type: application/json')
+
+curl -s -X POST "$KC/admin/realms" "${H[@]}" \
+  -d '{"realm":"vc","enabled":true,"verifiableCredentialsEnabled":true}'
+
+RID=$(curl -s "$KC/admin/realms/vc" -H "Authorization: Bearer $AT" | jq -r .id)
+
+curl -s -X POST "$KC/admin/realms/vc/components" "${H[@]}" -d "{
+  \"name\": \"vc-signing-key\",
+  \"parentId\": \"$RID\",
+  \"providerId\": \"java-keystore\",
+  \"providerType\": \"org.keycloak.keys.KeyProvider\",
+  \"config\": {
+    \"priority\": [\"200\"], \"enabled\": [\"true\"], \"active\": [\"true\"],
+    \"keystore\": [\"vc-keystore.p12\"], \"keystoreType\": [\"PKCS12\"],
+    \"keystorePassword\": [\"keystorepw\"], \"keyPassword\": [\"keystorepw\"],
+    \"keyAlias\": [\"vc-signing\"], \"algorithm\": [\"ES256\"], \"keyUse\": [\"SIG\"]
+  }}"
+```
+
+:::warning `parentId` must be the realm's UUID
+Pass the realm *name* and the component API still answers `201 Created`. It creates an
+orphan: the component exists, belongs to no realm, loads no key, and logs nothing. Always
+verify the key arrived rather than trusting the status code:
+
+```bash
+curl -s "$KC/admin/realms/vc/keys" -H "Authorization: Bearer $AT" \
+  | jq -r '.keys[] | select(.algorithm=="ES256" and .status=="ACTIVE") | .kid'
+```
+
+An empty answer means the provider did not load, whatever the `POST` returned. Keep that
+`kid` — the next step needs it:
+
+```bash
+KID=$(curl -s "$KC/admin/realms/vc/keys" -H "Authorization: Bearer $AT" \
+      | jq -r '.keys[] | select(.algorithm=="ES256" and .status=="ACTIVE") | .kid')
+```
+:::
+
+## Step 4: Define the credential type as a client scope
+
+In Keycloak a credential type **is** a client scope with `protocol: oid4vc`. Its attributes
+are the credential configuration published in the issuer metadata; its protocol mappers are
+the claims.
+
+Two credential types ship enabled in every VC realm — `oid4vc_natural_person_sd` and
+`oid4vc_natural_person_jwt`, carrying `firstName`, `familyName`, `email` and `id`. They are
+useful for a first smoke test and almost never what you want, because the claim names are
+Keycloak's internal ones rather than the OIDC-standard `given_name` / `family_name` a wallet
+or verifier expects.
+
+Here is a real one, using the `KID` captured above:
+
+```bash
+curl -s -X POST "$KC/admin/realms/vc/client-scopes" "${H[@]}" -d "{
+  \"name\": \"employee-badge\",
+  \"protocol\": \"oid4vc\",
+  \"attributes\": {
+    \"include.in.token.scope\": \"true\",
+    \"vc.include_in_metadata\": \"true\",
+    \"vc.format\": \"dc+sd-jwt\",
+    \"vc.credential_build_config.token_jws_type\": \"dc+sd-jwt\",
+    \"vc.credential_configuration_id\": \"employee-badge\",
+    \"vc.verifiable_credential_type\": \"https://credentials.example.com/employee-badge\",
+    \"vc.signing_key_id\": \"$KID\",
+    \"vc.credential_signing_alg\": \"ES256\",
+    \"vc.binding_required\": \"true\",
+    \"vc.binding_required_proof_types\": \"jwt\",
+    \"vc.cryptographic_binding_methods_supported\": \"jwk\",
+    \"vc.expiry_in_seconds\": \"2592000\",
+    \"vc.refresh_interval_in_seconds\": \"86400\",
+    \"vc.sd_jwt.number_of_decoys\": \"4\",
+    \"vc.display\": \"[{\\\"name\\\":\\\"Employee badge\\\",\\\"locale\\\":\\\"en\\\"}]\"
+  },
+  \"protocolMappers\": [
+    {\"name\":\"given-name\",\"protocol\":\"oid4vc\",
+     \"protocolMapper\":\"oid4vc-user-attribute-mapper\",
+     \"config\":{\"claim.name\":\"given_name\",\"userAttribute\":\"firstName\",
+                 \"vc.mandatory\":\"true\"}},
+    {\"name\":\"family-name\",\"protocol\":\"oid4vc\",
+     \"protocolMapper\":\"oid4vc-user-attribute-mapper\",
+     \"config\":{\"claim.name\":\"family_name\",\"userAttribute\":\"lastName\"}},
+    {\"name\":\"department\",\"protocol\":\"oid4vc\",
+     \"protocolMapper\":\"oid4vc-user-attribute-mapper\",
+     \"config\":{\"claim.name\":\"department\",\"userAttribute\":\"department\"}},
+    {\"name\":\"issuer-name\",\"protocol\":\"oid4vc\",
+     \"protocolMapper\":\"oid4vc-static-claim-mapper\",
+     \"config\":{\"claim.name\":\"issuer_name\",\"staticValue\":\"Example GmbH\"}}
+  ]}"
+```
+
+Four attributes decide more than the rest:
+
+| Attribute | Here | What it controls |
+|---|---|---|
+| `vc.signing_key_id` | the ES256 `kid` | Which realm key signs. **Leave it empty and Keycloak falls back to the active realm key for the algorithm, which is the generated RSA one — and SD-JWT issuance then fails.** |
+| `vc.expiry_in_seconds` | 30 days | How long the server-side record and the refresh token live |
+| `vc.refresh_interval_in_seconds` | 1 day | The `exp` claim *inside* the credential. Must not exceed the lifetime |
+| `vc.sd_jwt.number_of_decoys` | 4 | Fake digests added to `_sd` so the digest count does not leak how many claims exist |
+
+That last pair is the design: the wallet holds a credential that expires in a day and a
+refresh token that lasts a month, so it re-fetches daily without the user re-authenticating,
+and a stolen credential is stale within 24 hours. The default pairing is 7 days and 1 year.
+
+:::warning Two mapper config keys that fail silently
+`oid4vc-static-claim-mapper` takes **`claim.name`**, not `subjectProperty`. The Admin REST API
+accepts `subjectProperty` with `201 Created`, stores it, shows it in the mapper list — and
+emits no claim at all. Same shape as the `parentId` trap: the write succeeds, the effect does
+not.
+
+And a claim mapped from a custom user attribute needs that attribute declared in the realm's
+user profile. Undeclared attributes are dropped on write, so the mapper reads nothing and the
+claim is quietly missing.
+:::
+
+```bash
+# Declare `department` before any user can have one.
+curl -s "$KC/admin/realms/vc/users/profile" -H "Authorization: Bearer $AT" \
+  | jq '.attributes += [{"name":"department","displayName":"Department",
+        "multivalued":false,
+        "permissions":{"view":["admin","user"],"edit":["admin"]}}]' \
+  | curl -s -X PUT "$KC/admin/realms/vc/users/profile" "${H[@]}" -d @-
+
+curl -s -X POST "$KC/admin/realms/vc/users" "${H[@]}" -d '{
+  "username":"alice","enabled":true,"email":"alice@example.com","emailVerified":true,
+  "firstName":"Alice","lastName":"Ng",
+  "attributes":{"department":["Platform Engineering"]},
+  "credentials":[{"type":"password","value":"alice","temporary":false}]}'
+```
+
+## Step 5: The client, and the entitlement nobody mentions
+
+```bash
+curl -s -X POST "$KC/admin/realms/vc/clients" "${H[@]}" -d '{
+  "clientId":"wallet","enabled":true,"protocol":"openid-connect","publicClient":true,
+  "standardFlowEnabled":true,"redirectUris":["http://localhost:8080/callback"],
+  "attributes":{"oid4vci.enabled":"true"}}'
+
+CID=$(curl -s "$KC/admin/realms/vc/clients?clientId=wallet" \
+      -H "Authorization: Bearer $AT" | jq -r '.[0].id')
+SID=$(curl -s "$KC/admin/realms/vc/client-scopes" -H "Authorization: Bearer $AT" \
+      | jq -r '.[] | select(.name=="employee-badge") | .id')
+
+# Optional, not default: the wallet asks for the credential scope explicitly.
+curl -s -X PUT "$KC/admin/realms/vc/clients/$CID/optional-client-scopes/$SID" \
+  -H "Authorization: Bearer $AT"
+
+# The entitlement. Without this, nothing below works.
+UID_=$(curl -s "$KC/admin/realms/vc/users?username=alice" \
+       -H "Authorization: Bearer $AT" | jq -r '.[0].id')
+curl -s -X POST "$KC/admin/realms/vc/users/$UID_/vc/credentials" "${H[@]}" \
+  -d '{"credentialScopeName":"employee-badge"}'
+```
+
+**The entitlement is a separate authorization layer, and it is where most first attempts
+die.** Scope assignment says the client may *ask* for this credential type; the entitlement
+says this user may *have* one. Skip it and the authorization code flow completes, the user
+logs in successfully, and the **token** request fails:
+
+```json
+{"error":"invalid_authorization_details",
+ "error_description":"Invalid authorization_details: User 'alice' does not have verifiable credential 'employee-badge'."}
+```
+
+Note where that lands: not at the credential endpoint, where you would look, but at
+`/protocol/openid-connect/token`, which returns no access token at all. The `oid4vci.enabled`
+client attribute is checked in the *third* place — the token request succeeds with full
+`authorization_details`, and only the credential endpoint says
+`{"error":"invalid_client","error_description":"Client not enabled for OID4VCI"}`.
+
+## Step 6: Read the issuer metadata
+
+This is the wallet's entry point and your configuration check.
+
+```console
+$ curl -s "$KC/realms/vc/.well-known/openid-credential-issuer" \
+    | jq '{credential_issuer, credential_endpoint, nonce_endpoint,
+           badge: .credential_configurations_supported."employee-badge"
+                  | {format, scope, vct, credential_signing_alg_values_supported,
+                     claims: [.credential_metadata.claims[].path[0]]}}'
+{
+  "credential_issuer": "http://localhost:8080/realms/vc",
+  "credential_endpoint": "http://localhost:8080/realms/vc/protocol/oid4vc/credential",
+  "nonce_endpoint": "http://localhost:8080/realms/vc/protocol/oid4vc/nonce",
+  "badge": {
+    "format": "dc+sd-jwt",
+    "scope": "employee-badge",
+    "vct": "https://credentials.example.com/employee-badge",
+    "credential_signing_alg_values_supported": [
+      "ES256"
+    ],
+    "claims": [
+      "given_name",
+      "family_name",
+      "department",
+      "issuer_name"
+    ]
+  }
+}
+```
+
+Two things to check here. `credential_signing_alg_values_supported` should be exactly
+`["ES256"]` — if it lists ten algorithms, `vc.signing_key_id` did not take and you are about
+to hit the HAIP error. And every claim you configured should appear; a missing one is a
+mapper that is not firing, which is far cheaper to notice now than in a wallet.
+
+The metadata is served at both `/realms/{realm}/.well-known/openid-credential-issuer` and
+`/.well-known/openid-credential-issuer/realms/{realm}`. The second is the spec's form — the
+well-known segment goes between host and path — and it is the one to publish.
+
+## Step 7: Get a credential without a wallet
+
+A wallet does three HTTP exchanges. So can you.
+
+### Authorize
+
+Save this as `authorize.sh`. It drives the browser half of the authorization code flow with
+`curl`, which is the only awkward part.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+KC=http://localhost:8080; REALM=vc; CLIENT=wallet
+REDIRECT=http://localhost:8080/callback
+SCOPE="openid ${1:?usage: authorize.sh <credential-scope>}"
+JAR=$(mktemp)
+VERIFIER=$(openssl rand -hex 32)
+CHALLENGE=$(printf '%s' "$VERIFIER" | openssl dgst -binary -sha256 \
+            | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+AUTH="$KC/realms/$REALM/protocol/openid-connect/auth?response_type=code&client_id=$CLIENT"
+AUTH="$AUTH&redirect_uri=$(printf %s "$REDIRECT" | jq -sRr @uri)"
+AUTH="$AUTH&scope=$(printf %s "$SCOPE" | jq -sRr @uri)"
+AUTH="$AUTH&code_challenge=$CHALLENGE&code_challenge_method=S256"
+FORM=$(curl -s -c "$JAR" "$AUTH" | grep -o 'action="[^"]*"' | head -1 \
+       | sed 's/action="//; s/"$//; s/&amp;/\&/g')
+LOCATION=$(curl -s -b "$JAR" -c "$JAR" -o /dev/null -D - -X POST "$FORM" \
+           -d username=alice -d password=alice | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
+CODE=$(printf '%s' "$LOCATION" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
+[ -n "$CODE" ] || { echo "no authorization code: $LOCATION" >&2; exit 1; }
+curl -s -X POST "$KC/realms/$REALM/protocol/openid-connect/token" \
+  -d grant_type=authorization_code -d client_id=$CLIENT -d code="$CODE" \
+  -d redirect_uri="$REDIRECT" -d code_verifier="$VERIFIER"
+```
+
+```console
+$ ./authorize.sh employee-badge | jq '{scope, expires_in, authorization_details}'
+{
+  "scope": "openid employee-badge profile email",
+  "expires_in": 300,
+  "authorization_details": [
+    {
+      "type": "openid_credential",
+      "credential_configuration_id": "employee-badge",
+      "credential_identifiers": ["employee-badge_0000"]
+    }
+  ]
+}
+```
+
+**`credential_identifiers` is the thing you came for.** The credential endpoint will not
+accept a configuration id; it wants the identifier the token response minted —
+`employee-badge_0000` — and rejects anything else.
+
+:::warning The grant type is not optional, and `authorization_details` needs `locations`
+Two shortcuts both fail on 26.8.2.
+
+The **direct access grant** (`grant_type=password`) returns a perfectly good access token with
+the credential scope in its `scope` claim and `authorization_details: null`. The credential
+endpoint answers `{"error":"unknown_credential_configuration","error_description":"Invalid
+AccessToken for credential request. No authorization_details"}`. Only the authorization code
+flow populates the field, so the password grant cannot obtain a credential at all.
+
+Sending **`authorization_details` explicitly** instead of a scope fails too, and the error is
+worth quoting because the documented example omits the member that fixes it:
+
+```
+invalid_request | Invalid authorization_details: locations=null, expected=http://localhost:8080/realms/vc
+```
+
+Each entry needs `"locations": ["<credential_issuer>"]` — *and* the credential scope still has
+to be in `scope`, because the scope is how the optional client scope gets attached in the
+first place. Requesting the scope alone is simpler and Keycloak derives the authorization
+details for you, which is what the run above does.
+:::
+
+### Build the proof
+
+Credential issuance is key-bound: the wallet proves it holds a private key, and Keycloak
+embeds the matching public key in the credential as `cnf.jwk`. The proof is a JWT with
+`typ: openid4vci-proof+jwt` carrying that public key inline and a server-issued nonce.
+
+Save this as `proof.py`:
+
+```python
+#!/usr/bin/env python3
+"""Build an OID4VCI jwt proof (openid4vci-proof+jwt) signed with an ES256 holder key."""
+import base64, json, sys, time, os
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives import hashes, serialization
+
+def b64u(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+issuer, nonce, keyfile = sys.argv[1], sys.argv[2], sys.argv[3]
+if os.path.exists(keyfile):
+    key = serialization.load_pem_private_key(open(keyfile, "rb").read(), password=None)
+else:
+    key = ec.generate_private_key(ec.SECP256R1())
+    open(keyfile, "wb").write(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()))
+
+n = key.public_key().public_numbers()
+jwk = {"kty": "EC", "crv": "P-256",
+       "x": b64u(n.x.to_bytes(32, "big")), "y": b64u(n.y.to_bytes(32, "big"))}
+header = {"typ": "openid4vci-proof+jwt", "alg": "ES256", "jwk": jwk}
+payload = {"aud": issuer, "iat": int(time.time()), "nonce": nonce}
+si = (b64u(json.dumps(header, separators=(",", ":")).encode()) + "." +
+      b64u(json.dumps(payload, separators=(",", ":")).encode()))
+r, s = utils.decode_dss_signature(key.sign(si.encode(), ec.ECDSA(hashes.SHA256())))
+print(f"{si}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}")
+```
+
+### Ask for the credential
+
+The nonce is single-use and short-lived — 60 seconds by default
+(`vc.c-nonce-lifetime-seconds`, minimum 30) — so fetch it immediately before the request, not
+at the start of your script.
+
+```bash
+TOKENS=$(./authorize.sh employee-badge)
+ACCESS=$(echo "$TOKENS" | jq -r .access_token)
+CI=$(echo "$TOKENS" | jq -r '.authorization_details[0].credential_identifiers[0]')
+
+NONCE=$(curl -s -X POST "$KC/realms/vc/protocol/oid4vc/nonce" | jq -r .c_nonce)
+PROOF=$(python3 proof.py "$KC/realms/vc" "$NONCE" holder.pem)
+
+curl -s -X POST "$KC/realms/vc/protocol/oid4vc/credential" \
+  -H "Authorization: Bearer $ACCESS" -H 'Content-Type: application/json' \
+  -d "{\"credential_identifier\":\"$CI\",\"proofs\":{\"jwt\":[\"$PROOF\"]}}" \
+  | jq -r '.credentials[0].credential' > badge.sdjwt
+```
+
+The response shape is `{"credentials": [{"credential": "<sd-jwt>"}]}`. Older walkthroughs —
+and some still-circulating examples — show a flat `{"format": ..., "credential": ...,
+"c_nonce": ...}` object from an earlier draft. On 26.8.2 it is the array, and there is no
+`c_nonce` in the response; fetch a fresh one from the nonce endpoint for each request.
+
+Decoded, the issuer-signed half of the credential is this:
+
+```json
+{
+  "alg": "ES256", "typ": "dc+sd-jwt",
+  "kid": "28532a86-4f2d-4070-9158-77c784189a31",
+  "x5c": ["MIIBmTCCAT+gAwIBAgIU…"]
+}
+{
+  "_sd": ["23dPBt-nBa4s…", "8mXUeJ6yKKV3…", "JTJoSOctfjXn…", "V2-n24XE_GAE…",
+          "eE0EDTFP45J9…", "m4Z2rJe7wFG8…", "t0PbhhWia7lE…", "tkh6cgWxuJLU…"],
+  "_sd_alg": "sha-256",
+  "jti": "9734b899-1205-43d9-b52e-bb628559d588",
+  "iss": "http://localhost:8080/realms/vc",
+  "vct": "https://credentials.example.com/employee-badge",
+  "iat": 1796633599,
+  "exp": 1796719999,
+  "cnf": {"jwk": {"kty": "EC", "crv": "P-256", "x": "DGZ0HJHjb1TTfYzK…", "y": "Sdp6rIVcsqT1Pj…"}}
+}
+```
+
+No personal data in the signed payload — only digests. `exp - iat` is exactly 86,400 seconds,
+the refresh interval, while the server-side record expires in 30 days. And `x5c` is **one**
+certificate: Keycloak dropped the self-signed root from the chain on the way out, as the
+profile requires.
+
+## Step 8: Verify it offline
+
+This is the point of the exercise. A verifier checks the issuer's signature and the
+disclosures without ever contacting Keycloak, so the issuer cannot see where the credential
+is used.
+
+```python
+#!/usr/bin/env python3
+"""Verify an SD-JWT VC offline: signature against the x5c leaf, then disclosure digests."""
+import base64, hashlib, json, sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+def b64ud(s): return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+jwt, *disclosures = open(sys.argv[1]).read().strip().split("~")
+h_b64, p_b64, sig_b64 = jwt.split(".")
+header, payload = json.loads(b64ud(h_b64)), json.loads(b64ud(p_b64))
+
+cert = x509.load_der_x509_certificate(base64.b64decode(header["x5c"][0]))
+print("leaf subject :", cert.subject.rfc4514_string())
+print("leaf issuer  :", cert.issuer.rfc4514_string())
+print("self-signed  :", cert.subject == cert.issuer)
+
+sig = b64ud(sig_b64)
+r, s = int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")
+cert.public_key().verify(utils.encode_dss_signature(r, s),
+                         f"{h_b64}.{p_b64}".encode(), ec.ECDSA(hashes.SHA256()))
+print("signature    : VALID")
+
+sd = set(payload["_sd"])
+shown = [d for d in disclosures if d]
+for d in shown:
+    digest = base64.urlsafe_b64encode(hashlib.sha256(d.encode()).digest()).rstrip(b"=").decode()
+    _salt, name, value = json.loads(b64ud(d))
+    print(f"disclosure   : {name} = {value!r}  digest in _sd: {digest in sd}")
+print(f"_sd digests  : {len(sd)}  disclosed: {len(shown)}  decoys: {len(sd) - len(shown)}")
+```
+
+```console
+$ python3 verify.py badge.sdjwt
+leaf subject : CN=vc.example.com
+leaf issuer  : CN=Example Issuer Root CA
+self-signed  : False
+signature    : VALID
+disclosure   : department = 'Platform Engineering'  digest in _sd: True
+disclosure   : given_name = 'Alice'  digest in _sd: True
+disclosure   : family_name = 'Ng'  digest in _sd: True
+disclosure   : issuer_name = 'Example GmbH'  digest in _sd: True
+_sd digests  : 8  disclosed: 4  decoys: 4
+```
+
+Eight digests, four real claims, four decoys — `vc.sd_jwt.number_of_decoys` doing its job, so
+a verifier shown two disclosures cannot tell whether the credential holds three claims or
+twenty. In a real presentation the wallet forwards only the disclosures it chooses and appends
+a key-binding JWT signed with the `cnf.jwk` key. The credential as issued ends in a bare `~`,
+with no key-binding JWT — that part is the wallet's to add, and without it a verifier can
+check who issued the credential but not who is presenting it.
+
+**This script is a teaching aid, not a verifier.** A real one also walks the chain to a trust
+anchor you decided to trust, checks `exp`/`nbf`, checks `vct` against what it asked for, and
+verifies the key-binding JWT against a nonce it generated. Chain validation in particular is
+the whole security model: `x5c` is whatever the token says it is until you validate it.
+
+## What revocation does and does not do
+
+Revoke the user's entitlement and the server-side records go immediately:
+
+```console
+$ curl -s -X DELETE "$KC/admin/realms/vc/users/$UID_/vc/credentials/employee-badge" \
+    -H "Authorization: Bearer $AT"
+$ curl -s "$KC/admin/realms/vc/users/$UID_/vc/issued-credentials" \
+    -H "Authorization: Bearer $AT" | jq 'length'
+0
+```
+
+Now re-check the credential the wallet is holding:
+
+```console
+$ python3 verify.py badge.sdjwt
+signature    : VALID
+```
+
+**Still valid, and it will stay valid until `exp`.** There is no status list in the issuer
+metadata on 26.8.2 and nothing in the credential tells a verifier where to look, so an offline
+verifier has no way to learn about a revocation. What revocation actually buys you is that the
+wallet cannot *refresh* — the next refresh fails and the credential ages out.
+
+Your exposure window is therefore exactly `vc.refresh_interval_in_seconds`, which defaults to
+7 days. Set it to what you are willing to lose. One day, as configured above, costs the wallet
+one silent refresh per day.
+
+## Failure modes, in the order you will hit them
+
+| Symptom | Cause |
+|---|---|
+| `404` `OID4VCI functionality is disabled for this realm` | `verifiableCredentialsEnabled` is false on the realm; the server flag alone is not enough |
+| `POST /components` returns `201` but no key appears | `parentId` was the realm name, not its UUID |
+| `Keystore file … is not under the realm directory` | Keystore is outside `${kc.home.dir}/data/<realm>/` |
+| `Signing of credential failed: HAIP-6.1.1 violation: signing certificate MUST NOT be self-signed.` | SD-JWT signed by a generated realm key. Pin `vc.signing_key_id` to a keystore key with a CA-issued leaf |
+| `invalid_authorization_details … does not have verifiable credential` at the **token** endpoint | No entitlement for this user and credential type |
+| `invalid_client` `Client not enabled for OID4VCI` at the credential endpoint | `oid4vci.enabled` missing from the client's attributes |
+| `invalid_request` `Invalid authorization_details: locations=null` | `authorization_details` entry is missing `locations` |
+| `unknown_credential_configuration … No authorization_details` | Token came from the direct access grant; use the authorization code flow |
+| `invalid_proof` `The 'proofs' parameter is required` | `vc.binding_required` is on and the request carried no proof |
+| `invalid_nonce` `Failed to parse JWT` | The `nonce` in the proof is not a c_nonce from the nonce endpoint, or it expired |
+| A configured claim is missing from the credential | `oid4vc-static-claim-mapper` configured with `subjectProperty` instead of `claim.name`, or a user attribute not declared in the user profile |
+
+## When not to do this
+
+- **You need a verifier.** Keycloak issuing credentials is preview; Keycloak *verifying* them
+  (OID4VP) is a separate experimental feature. If your use case is "accept a credential",
+  this page is the wrong half.
+- **You need revocation a verifier can see.** No status list, and no way to retract a
+  credential already issued. If a credential must be stoppable within minutes, OID4VCI on
+  26.8.2 does not give you that.
+- **You need mdoc/mDL.** Experimental, behind its own flag, and explicitly not for production.
+- **Backward compatibility matters to you.** This is a preview feature on its first release
+  past experimental. Expect attribute names and response shapes to move.
+
+What it *is* good for today: issuing a credential your own verifier checks, inside a system
+you control both ends of, where selective disclosure and offline verification earn their keep.
+
+## Next steps
+
+- [Keycloak key compromise: the revocation runbook](/tutorials/admin/realm-keys/) — what to do
+  when the credential signing key above leaks, and which lever actually stops a token in flight.
+- [Get a Keycloak token and read every claim](/tutorials/getting-started/your-first-token/) —
+  where `scope`, `aud` and `authorization_details` come from.
+- [Validating Keycloak tokens in any backend](/tutorials/securing-applications/validating-tokens/)
+  — signature and claim checking for ordinary JWTs, which is the habit a VC verifier builds on.
+- [Secure an MCP server with Keycloak](/tutorials/emerging/mcp-server-auth/) — the other
+  emerging-standards tutorial, and the same lesson about who implements which `MUST`.
+- [Keycloak as an identity provider](/docs/keycloak/idp/) — where the users in that realm
+  come from in a real deployment.
+- Official references: the
+  [OID4VCI chapter of the Server Administration Guide](https://www.keycloak.org/docs/latest/server_admin/index.html#_oid4vci)
+  and the
+  [OpenID for Verifiable Credential Issuance specification](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html).
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />

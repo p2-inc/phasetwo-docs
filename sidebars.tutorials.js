@@ -128,7 +128,7 @@ module.exports = {
       type: "category",
       label: "Emerging standards",
       link: { type: "generated-index" },
-      items: ["emerging/mcp-server-auth"],
+      items: ["emerging/mcp-server-auth", "emerging/oid4vci-issuer"],
     },
     {
       type: "category",
