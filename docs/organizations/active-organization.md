@@ -10,7 +10,7 @@ Currently, there is only one supported mode for "active organization" which is b
 
 - Upon login, the last active organization will be used.
 - If the user doesn't have an active organization attribute and belong to one or more organization, the first one is taken by default.
-- Switching organization create a new session for the user (it return a new access token).
+- Switching organization returns new tokens on the user's current session, or only switches with `tokens=false`. Returning tokens is deprecated; see [Switch Organization](#switch-organization).
 
 ### Important note (`ATTRIBUTE_MODE`) before v24.x+
 
@@ -39,9 +39,35 @@ you can use the "Select Organization" authenticator based on `prompt=select_acco
 
 ### Switch Organization
 
-This [endpoint](/api/switch-active-organization) allow a user to switch organization.
+This [endpoint](/api/switch-active-organization) allows a user to switch their active organization.
 
-Note that switching organization create a new session for the user.
+:::warning Deprecated: tokens in the response
+Returning a token set from this endpoint is deprecated. From the Keycloak 27 release, it will only switch the active organization and always return `204 No Content`. Your app then refreshes its tokens through the token endpoint to pick up the new active organization, the same way it picks up any other claim change.
+
+To move now, call it with `?tokens=false` and refresh your tokens afterwards. If your app ignores the response body, you don't need to change anything.
+:::
+
+By default it returns a new token set (the same shape as the token endpoint) that includes the new active organization. The tokens are issued on your existing session: they carry the same `sid`, no new session is created, and they end when that session ends, for example when the user signs out.
+
+If your app doesn't need tokens in the response, call it with `?tokens=false`. The endpoint switches the active organization and returns `204 No Content`; your next token refresh picks up the new organization.
+
+If your app uses DPoP, the endpoint always returns `204 No Content`, because tokens returned here couldn't be bound to your key. Refresh your tokens through the token endpoint (with a DPoP proof) to get the new active organization.
+
+Tokens that aren't tied to a user session, such as service account tokens, can only switch with `tokens=false`.
+
+#### Opting a realm in early
+
+To make the whole realm behave the way it will from the Keycloak 27 release, set `switchOrganizationTokensEnabled` to `false` in the [organizations config](/api/update-organization-config). Every switch in that realm then returns `204 No Content` with no tokens, whatever `tokens` says.
+
+The config update replaces the realm's other organization settings too, so read the current config first and send it back with the one field changed:
+
+```bash
+CONFIG_URL="https://<host>/auth/realms/<realm>/orgs/config"
+curl -s "$CONFIG_URL" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  | jq '.switchOrganizationTokensEnabled = false' \
+  | curl -X PUT "$CONFIG_URL" -H "Authorization: Bearer $ADMIN_TOKEN" \
+      -H "Content-Type: application/json" -d @-
+```
 
 ### Active organization
 
@@ -153,6 +179,7 @@ We try to switch to the other organization which the user is a member.
 
 As you can see, the request is successful, and we get a new **access_token**.
 If you decode this new token, you will see that it contains the new active organization data.
+(With `?tokens=false`, which becomes the only behavior in the Keycloak 27 release, the response is `204 No Content` instead, and a token refresh returns the new active organization.)
 
 ![new-active-organization](/docs/organizations/active/active-organization/flow/check-new-token.png)
 
