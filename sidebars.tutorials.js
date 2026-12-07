@@ -91,7 +91,11 @@ module.exports = {
       type: "category",
       label: "Sessions and tokens",
       link: { type: "generated-index" },
-      items: ["sessions/timeouts", "sessions/oidc-logout"],
+      items: [
+        "sessions/timeouts",
+        "sessions/oidc-logout",
+        "sessions/token-exchange",
+      ],
     },
     {
       type: "category",

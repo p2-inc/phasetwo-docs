@@ -1,0 +1,497 @@
+---
+id: token-exchange
+title: "Keycloak Token Exchange, Properly"
+description: Standard token exchange in Keycloak 26.8 — the three client attributes, every 400 it returns, and the two ways an exchange widens access instead of narrowing it.
+keywords:
+  - keycloak token exchange
+  - standard token exchange
+  - keycloak token exchange v2
+  - token exchange grant type
+  - keycloak may_act act claim
+  - keycloak token exchange delegation
+difficulty: advanced
+time: 45 minutes
+keycloak_version: "26.8.2"
+prerequisites:
+  - Docker
+  - curl and jq
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak token exchange, properly
+
+Standard token exchange lets a confidential client trade an access token it was handed for
+a different access token issued to itself. It is on by default in Keycloak 26.8 — there is
+no feature flag to set — and getting a first successful exchange takes exactly four things:
+
+1. The requesting client is **confidential**. A public client cannot exchange, ever.
+2. That client has the **Standard token exchange** switch on
+   (`standard.token.exchange.enabled`).
+3. The requesting client's id is in the **`aud` claim of the subject token**. This is the
+   authorization check, and it is where most first attempts fail.
+4. The request carries `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`,
+   `subject_token` and `subject_token_type=urn:ietf:params:oauth:token-type:access_token`.
+
+The exchanged token is built from the **requesting** client's configuration, not the subject
+token's. Its `azp` becomes the requesting client, its scopes and audiences come from that
+client's client scopes, and the subject token contributes only the user identity and the
+expiry ceiling.
+
+:::info Tested against
+
+Keycloak **26.8.2** (`quay.io/keycloak/keycloak:26.8.2 start-dev`), on **2026-12-07**. Every
+error string, claim and number below is copied from a run against that server. Keycloak's
+[Configuring and using token exchange](https://www.keycloak.org/securing-apps/token-exchange)
+guide is the reference for the parameters and the specification mapping; it is written in
+admin-console labels and stops before the failure modes. This page is the CLI sequence, the
+REST attribute names, the errors, and the two places where exchange gives away more than you
+expect.
+
+:::
+
+## Set up a lab
+
+Three clients and a user. `web-app` is the public frontend the user logs into, `orders-api`
+is the service that will exchange, `billing-api` is the service it wants to call.
+
+```bash
+docker rm -f kc 2>/dev/null
+docker run -d --name kc --memory 1536m -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev
+
+K="docker exec kc /opt/keycloak/bin/kcadm.sh"
+$K config credentials --server http://localhost:8080 \
+  --realm master --user admin --password admin
+
+$K create realms -s realm=te -s enabled=true
+$K create clients -r te -s clientId=web-app -s publicClient=true \
+  -s directAccessGrantsEnabled=true -s 'redirectUris=["http://localhost:5173/*"]'
+$K create clients -r te -s clientId=orders-api -s publicClient=false \
+  -s secret=ordersecret -s serviceAccountsEnabled=true -s standardFlowEnabled=false
+$K create clients -r te -s clientId=billing-api -s publicClient=false \
+  -s secret=billsecret -s standardFlowEnabled=false
+$K create users -r te -s username=ada -s enabled=true -s email=ada@example.com \
+  -s emailVerified=true -s firstName=Ada -s lastName=Lovelace
+$K set-password -r te --username ada --new-password s3cret
+```
+
+Set the email and both names. A user missing them picks up a `VERIFY_PROFILE` required
+action and every token request returns `Account is not fully set up`, which reads as a
+password problem and is not.
+
+Two helpers for the rest of the page:
+
+```bash
+TOKEN_URL=http://127.0.0.1:8080/realms/te/protocol/openid-connect/token
+claims() { cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq "$@"; }
+AT=$(curl -s -d grant_type=password -d client_id=web-app -d username=ada \
+  -d password=s3cret -d scope=openid "$TOKEN_URL" | jq -r .access_token)
+```
+
+## Turn it on: three attributes, and what they are really called
+
+The admin console shows labels. `kcadm.sh`, Terraform and realm JSON want attribute keys, and
+the mapping is not published anywhere. All three live on the **requesting** client:
+
+| Admin console label | Client attribute | Values | Default |
+|---|---|---|---|
+| Standard token exchange | `standard.token.exchange.enabled` | `true` / `false` | `false` |
+| Allow refresh token in Standard Token Exchange | `standard.token.exchange.enableRefreshRequestedTokenType` | `NO` / `SAME_SESSION` | `NO` |
+| Allow exchange token expiration after subject token expiration | `standard.token.exchange.allowTokenExpirationAfterSubjectTokenExpiration` | `true` / `false` | `false` |
+
+The refresh switch has exactly two values, `NO` and `SAME_SESSION`. Anything else —
+`YES`, `true`, `ALL` — is stored without complaint and behaves as `NO`.
+
+```bash
+ORDERS=$($K get clients -r te --fields id -q clientId=orders-api | jq -r '.[0].id')
+$K update clients/$ORDERS -r te \
+  -s 'attributes."standard.token.exchange.enabled"=true'
+```
+
+Two things will waste your afternoon here. **Client attributes are not validated**: a
+misspelled key is accepted without complaint and does nothing, so an attribute you set once
+and never read back is not evidence of anything. And `kcadm get clients/<id>
+--fields attributes` returns `{}` — it cannot project into the nested map. Read the whole
+client and filter locally:
+
+```bash
+$K get clients/$ORDERS -r te | jq '.attributes'
+```
+
+```json
+{
+  "realm_client": "false",
+  "standard.token.exchange.enabled": "true"
+}
+```
+
+## The first exchange, and every way it returns 400
+
+Now send one. Every response in the table below is a real body from this lab — some of them
+need a step further down the page to provoke, and all six are worth recognising on sight.
+
+```bash
+curl -s -u orders-api:ordersecret \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token="$AT" \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  "$TOKEN_URL"
+```
+
+| Response | What it means | Fix |
+|---|---|---|
+| `Standard token exchange is not enabled for the requested client` | the switch is off — **or** the client is public, which produces the same message | set `standard.token.exchange.enabled`; if it is already set, check `publicClient` |
+| `Public client is not allowed to exchange token` | the switch *is* set on a public client | nothing to fix on the client; use a confidential one |
+| `Client is not within the token audience` | `orders-api` is not in the subject token's `aud` | add the audience to the client that *issues* the subject token |
+| `Parameter 'subject_token' supports access tokens only` | `subject_token_type` is anything other than `…:access_token` | V2 accepts access tokens only |
+| `Requested audience not available: billing-api` | the `audience` parameter names something the **requesting** client's scopes do not produce | attach that audience to `orders-api`, not to `web-app` |
+| `requested_token_type unsupported` | a refresh token was requested with the refresh switch at `NO` | set it to `SAME_SESSION`, deliberately |
+
+The third one is the important one, and note that the console and the API both let you
+enable the switch on a public client. You find out at request time.
+
+Every failure is also an event. `TOKEN_EXCHANGE_ERROR` carries a `reason` field that is more
+specific than the HTTP body, including which client issued the subject token:
+
+```text
+type="TOKEN_EXCHANGE_ERROR" clientId="orders-api" error="not_allowed"
+reason="client is not within the token audience" subject_token_client_id="web-app"
+username="ada"
+```
+
+To satisfy the audience check, put an Audience mapper on a client scope and attach it to
+`web-app` — the client whose tokens will be exchanged. The mechanics of the claim are in
+[getting the `aud` claim right](/tutorials/clients/audience/); the minimum is:
+
+```bash
+$K create client-scopes -r te -s name=orders-audience -s protocol=openid-connect \
+  -s 'attributes."include.in.token.scope"=false'
+OS=$($K get client-scopes -r te --fields id,name | jq -r '.[]|select(.name=="orders-audience")|.id')
+$K create client-scopes/$OS/protocol-mappers/models -r te \
+  -s name=orders-aud -s protocol=openid-connect \
+  -s protocolMapper=oidc-audience-mapper \
+  -s 'config."included.client.audience"=orders-api' \
+  -s 'config."access.token.claim"=true'
+WEB=$($K get clients -r te --fields id -q clientId=web-app | jq -r '.[0].id')
+$K update clients/$WEB/default-client-scopes/$OS -r te
+```
+
+Mint a fresh subject token and the exchange succeeds.
+
+## What the exchanged token inherits, and what it does not
+
+Subject token in, exchanged token out, same user and same login:
+
+```text
+subject    azp=web-app     aud=["orders-api","account"]  scope="openid email profile"
+exchanged  azp=orders-api  aud="account"                 scope="email profile"
+```
+
+Four things to read off that:
+
+- **`azp` moves to the requesting client.** The exchanged token is `orders-api`'s token
+  about Ada, not Ada's token.
+- **`aud` is recomputed from scratch** out of `orders-api`'s own client scopes. The subject
+  token's audiences are not carried over. This is the step people expect to work the other
+  way round.
+- **`openid` is dropped** unless you ask for it. Send `scope=openid` on the exchange if the
+  caller needs an ID token later; otherwise you silently get a non-OIDC access token.
+- **`sid` is unchanged.** Token exchange never creates a user session; it may add a client
+  session to the existing one. One logout still ends everything.
+
+Requesting `requested_token_type=…:id_token` returns the ID token **in the `access_token`
+field** with `"token_type": "N_A"`. That is what the specification requires and it will
+confuse any client library that reads the response as a normal token response.
+
+## Expiry: the cap, and the hole in it
+
+By default the exchanged token cannot outlive the token it came from. Set a 60-second
+lifespan on `web-app` and exchange immediately:
+
+```text
+subject    expires_in = 60
+exchanged  expires_in = 60      # capped, realm default is 300
+```
+
+Flip `standard.token.exchange.allowTokenExpirationAfterSubjectTokenExpiration` to `true` and
+the same request returns `expires_in = 300`. Leave it off.
+
+The cap applies to access and ID tokens only, and there is a documented way around it that
+is easy to enable by accident. With the refresh switch at `SAME_SESSION`:
+
+```text
+exchange   -> expires_in=60   refresh_expires_in=1800
+refresh it -> expires_in=300  refresh_expires_in=1800
+```
+
+The exchanged *refresh* token is not capped, so one refresh produces an access token with
+the full realm lifespan — longer than the subject token ever had. If you hand a service a
+refresh token, the 60-second subject token stopped being the limit. Prefer a fresh exchange
+each time over a refresh token the caller keeps.
+
+## Revocation: what dies, and what keeps working
+
+Introspection only answers for a client that is in the token's own `aud`, so attach the
+audience scope to `orders-api` as well before testing this — otherwise both tokens come back
+`{"active":false}` and the result means nothing:
+
+```bash
+$K update clients/$ORDERS/default-client-scopes/$OS -r te
+```
+
+Then exchange `$AT` for an access token, revoke `$AT`, and introspect both:
+
+```text
+exchanged token, before revoking the subject  -> {"active":true}
+subject token,   after revoking               -> {"active":false}
+exchanged token, after revoking               -> {"active":true}
+```
+
+**Revoking the subject token does not revoke an exchanged access token.** Keycloak does not
+maintain a revocation chain for access tokens, by design — the cost of one is real. Your
+only control is a short `accessTokenLifespan`, which means the realm's
+[token and session timeouts](/tutorials/sessions/timeouts/) are the security boundary here,
+not revocation.
+
+Refresh tokens are the exception. Revoking the subject token removes the requesting client's
+client session, and the exchanged refresh token dies with it:
+
+```json
+{"error":"invalid_grant","error_description":"Session doesn't have required client"}
+```
+
+## Exchange can widen access, not just narrow it
+
+The common mental model is that exchange downscopes. It does not have to. Give `orders-api`
+an optional client scope that `web-app` never had:
+
+```bash
+$K create client-scopes -r te -s name=billing.write -s protocol=openid-connect \
+  -s 'attributes."include.in.token.scope"=true'
+BW=$($K get client-scopes -r te --fields id,name | jq -r '.[]|select(.name=="billing.write")|.id')
+$K create client-scopes/$BW/protocol-mappers/models -r te \
+  -s name=billing-aud -s protocol=openid-connect \
+  -s protocolMapper=oidc-audience-mapper \
+  -s 'config."included.client.audience"=billing-api' \
+  -s 'config."access.token.claim"=true'
+$K update clients/$ORDERS/optional-client-scopes/$BW -r te
+```
+
+Then ask for it on the exchange:
+
+```bash
+curl -s -u orders-api:ordersecret \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d subject_token="$AT" \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d scope=billing.write "$TOKEN_URL"
+```
+
+```text
+subject    aud=["orders-api","account"]              scope="openid email profile"
+exchanged  aud=["orders-api","billing-api","account"] scope="email profile billing.write"
+```
+
+The exchanged token reaches a service the subject token could not reach, with a scope the
+user never consented to in that login. Nothing is broken — `scope` on token exchange means
+what it means on every other grant, which is "add my optional client scopes" — but if your
+threat model assumed a compromised `orders-api` could only replay what it was given, it is
+wrong.
+
+The guard is a client policy. The `downscope-assertion-grant-enforcer` executor rejects any
+exchange that asks for a scope the subject token did not already carry:
+
+```bash
+cat > profiles.json <<'EOF'
+{"profiles":[{"name":"downscope-only",
+  "description":"Token exchange may not add scopes",
+  "executors":[{"executor":"downscope-assertion-grant-enforcer","configuration":{}}]}]}
+EOF
+cat > policies.json <<'EOF'
+{"policies":[{"name":"confidential-downscope-only","enabled":true,
+  "conditions":[{"condition":"client-access-type",
+    "configuration":{"type":["confidential"]}}],
+  "profiles":["downscope-only"]}]}
+EOF
+docker cp profiles.json kc:/tmp/ && docker cp policies.json kc:/tmp/
+$K update client-policies/profiles -r te -f /tmp/profiles.json
+$K update client-policies/policies -r te -f /tmp/policies.json
+```
+
+The same request now fails, and a plain exchange still succeeds:
+
+```json
+{"error":"invalid_scope","error_description":"Scopes [billing.write] not present in the initial access token [openid, profile, email]"}
+```
+
+If exchange is enabled anywhere in a realm you care about, this policy is the setting worth
+arguing about — not the switch itself.
+
+## Delegation: a token that says who is acting
+
+Everything above produces a token that says "Ada". A service reading it cannot tell whether
+Ada or the agent acting for her made the call. Token exchange **delegation** adds that: the
+issued token keeps `sub` as Ada and gains an `act` claim naming the actor. It is the shape
+you want for an AI agent or an [MCP server](/tutorials/emerging/mcp-server-auth/) calling an
+API on a user's behalf.
+
+It is a preview feature in 26.8 and needs two flags, FGAP V2, and consent:
+
+```bash
+docker rm -f kc
+docker run -d --name kc --memory 1536m -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev \
+  --features=token-exchange-delegation,parameterized-scopes
+```
+
+Recreating the container discards the realm, so run the setup block again. Keycloak now
+creates `delegation:user` and `delegation:client` as optional, parameterized client scopes in
+every realm, available to every client without being attached by hand. Add an actor, and
+require consent on the client the user logs into — a client that does not require consent is
+refused a delegation scope outright:
+
+```bash
+$K create clients -r te -s clientId=actor-app -s publicClient=false \
+  -s secret=actorsecret -s serviceAccountsEnabled=true -s standardFlowEnabled=false \
+  -s 'attributes."standard.token.exchange.enabled"=true'
+$K update clients/$WEB -r te -s consentRequired=true
+$K update realms/te -s adminPermissionsEnabled=true
+```
+
+Then grant the `delegate` permission through
+[fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/) — a client
+policy naming `actor-app`, and a scope permission on the `Users` resource type:
+
+```bash
+ADM=$(curl -s -d grant_type=password -d client_id=admin-cli -d username=admin \
+  -d password=admin \
+  http://127.0.0.1:8080/realms/master/protocol/openid-connect/token | jq -r .access_token)
+AP=$($K get clients -r te --fields id,clientId \
+  | jq -r '.[]|select(.clientId=="admin-permissions")|.id')
+B="http://127.0.0.1:8080/admin/realms/te/clients/$AP/authz/resource-server"
+
+curl -s -X POST -H "Authorization: Bearer $ADM" -H "Content-Type: application/json" \
+  -d '{"name":"actor-app-only","clients":["actor-app"]}' "$B/policy/client"
+curl -s -X POST -H "Authorization: Bearer $ADM" -H "Content-Type: application/json" \
+  -d '{"name":"agents-may-act-for-users","resourceType":"Users",
+       "scopes":["delegate"],"policies":["actor-app-only"]}' "$B/permission/scope"
+```
+
+Ada now logs in to `web-app` with `scope=openid delegation:client:actor-app`. This has to be
+a real authorization-code login in a browser — the delegation scope needs the consent screen,
+so the direct grant used everywhere else on this page will not do. The consent screen adds one
+line — *"Allow actor-app to act on your behalf?"* — and her access token
+comes back carrying the authorization to delegate, plus `actor-app` in `aud`, which the
+scope adds automatically so the exchange's audience check will pass:
+
+```json
+{
+  "azp": "web-app",
+  "aud": ["actor-app", "account"],
+  "scope": "openid delegation:client:actor-app profile email",
+  "may_act": { "sub": "7b2dfd69-…", "client_id": "actor-app" }
+}
+```
+
+The actor gets its own token with `client_credentials` and sends both — `$SUB` being Ada's
+access token from that login. The presence of `actor_token` is what selects the delegation
+flow:
+
+```bash
+ACT=$(curl -s -d grant_type=client_credentials -d client_id=actor-app \
+  -d client_secret=actorsecret "$TOKEN_URL" | jq -r .access_token)
+
+curl -s -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+  -d client_id=actor-app -d client_secret=actorsecret \
+  -d subject_token="$SUB" \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
+  -d actor_token="$ACT" \
+  -d actor_token_type=urn:ietf:params:oauth:token-type:access_token \
+  "$TOKEN_URL"
+```
+
+```json
+{
+  "azp": "actor-app",
+  "sub": "f396d5d3-…",
+  "preferred_username": "ada",
+  "scope": "profile email",
+  "act": { "sub": "7b2dfd69-…", "client_id": "actor-app" },
+  "sid": null
+}
+```
+
+`sub` is still Ada, `act` names the agent, and `sid` is null because the delegated token is
+issued in a transient session — access token only, no refresh token, nothing added to Ada's
+session. A resource server can now log and authorize on both identities. Only `sub`,
+`client_id` and `iss` inside `may_act` are validated by Keycloak; any other claim you map in
+is copied through to `act` for the reader's benefit and must never drive an authorization
+decision.
+
+Two behaviours worth knowing before you debug this at 11pm:
+
+- **A missing FGAP permission fails silently.** Delete the scope permission and log in again:
+  the login succeeds, the consent screen drops back to *User roles / User profile / Email
+  address*, and the token comes back with no `may_act`, no `actor-app` in `aud`, and the
+  delegation scope gone from `scope`. There is no error anywhere. If `may_act` is absent,
+  check the permission before you check anything else.
+- **A delegation token cannot be used for an ordinary exchange.** Send the subject token
+  without `actor_token` and you get
+  `Subject token with a delegation claim is not allowed for standard token exchange`.
+
+## V1 or V2: which one you need
+
+Legacy token exchange (`--features=token-exchange:v1`) is a deprecated preview and will be
+removed. It is not a fallback for V2 being awkward; it is a different feature with a
+different authorization model.
+
+| What you want | Use |
+|---|---|
+| One internal client's token for another internal client's token | **V2.** Supported, on by default |
+| An agent or administrator acting *for* a user, with an audit trail | **V2 + delegation** (preview) |
+| A public client downscoping its own token | Neither — use the refresh token grant |
+| An external IdP's token in exchange for a Keycloak token | JWT bearer grant, or V1 |
+| A Keycloak token in exchange for a linked IdP token (Facebook, Google) | Identity brokering APIs, or V1 |
+| Naked impersonation of an arbitrary user | V1 only, and reconsider |
+
+V1 also requires fine-grained admin permissions **V1** (`admin-fine-grained-authz`), because
+V2 of FGAP deliberately has no token-exchange permissions — token exchange is not an admin
+permission. If you enable V1 for one of the last three rows, you can run both versions side
+by side.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Standard token exchange is not enabled`, but it is | the client is public | confidential clients only; the switch is accepted on public ones and ignored |
+| `Client is not within the token audience` | the requester is missing from the subject token's `aud` | Audience mapper on a scope attached to the *issuing* client |
+| `Requested audience not available: X` | `audience=` filters, it cannot add | attach X's audience scope to the *requesting* client |
+| Exchanged token has no `openid` scope | exchange starts from the requester's default scopes | send `scope=openid` explicitly |
+| `requested_token_type unsupported` for refresh tokens | the switch is `NO`, or set to a value that is not `SAME_SESSION` | set exactly `SAME_SESSION` |
+| Exchanged token still works after revoking the subject token | no revocation chain for access tokens | short `accessTokenLifespan`; do not rely on revocation |
+| Exchanged token outlives the subject token | the client holds an exchanged refresh token | set the refresh switch back to `NO` |
+| Attribute set, nothing changed | attribute keys are unvalidated and a typo is accepted | read `.attributes` back from the full client object |
+| `may_act` missing after a delegation login | no FGAP V2 `delegate` permission matched | create the scope permission on `Users` |
+| Consent screen does not mention the actor | same cause — the scope was dropped during resolution | same fix |
+
+## Next steps
+
+- [Get the `aud` claim right](/tutorials/clients/audience/) — the audience mechanics the
+  authorization check depends on.
+- [Session and token timeouts, explained](/tutorials/sessions/timeouts/) — the lifespans that
+  become your only revocation control once tokens are being exchanged.
+- [Validating Keycloak tokens in any backend](/tutorials/securing-applications/validating-tokens/)
+  — including reading `act` on the receiving side.
+- [Secure an MCP server with Keycloak](/tutorials/emerging/mcp-server-auth/) — the audience
+  binding an agent's delegated token has to satisfy.
+- [Service accounts and the client credentials grant](/tutorials/clients/service-accounts/) —
+  how the actor gets its own token.
+- Official reference:
+  [Configuring and using token exchange](https://www.keycloak.org/securing-apps/token-exchange)
+  and [Client policies](https://www.keycloak.org/docs/latest/server_admin/index.html#_client_policies).
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />
