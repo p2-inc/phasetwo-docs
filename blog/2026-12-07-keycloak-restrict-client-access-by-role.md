@@ -1,6 +1,6 @@
 ---
-title: Restrict access to one Keycloak client by role
-slug: keycloak-restrict-client-access-by-role
+title: Restrict access to one Keycloak client by role using the Keycloak MCP in one pass
+slug: keycloak-restrict-client-access-by-role-using-the-keycloak-mcp-in-one-pass
 date: 2026-12-07
 authors: [jpatzer]
 tags: [keycloak, authentication, authentication_flows, identity_brokering, mcp, ai, onyxia, open_source]
