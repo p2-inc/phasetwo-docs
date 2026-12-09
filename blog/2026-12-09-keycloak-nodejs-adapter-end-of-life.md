@@ -2,7 +2,7 @@
 title: "keycloak-connect is end-of-life: what to use instead"
 slug: keycloak-nodejs-adapter-end-of-life
 date: 2026-12-09
-authors: [gpatil]
+authors: [jpatzer]
 tags: [keycloak, nodejs, express, oidc_spa, oidc, dpop, authorization, migration, security]
 description: The Keycloak Node.js adapter (keycloak-connect) is end-of-life. Replace each feature with oidc-spa, openid-client, UMA and back-channel logout, with tested code.
 keywords:
