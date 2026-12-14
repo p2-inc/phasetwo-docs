@@ -1,0 +1,462 @@
+---
+id: abac
+title: "Attribute-Based Access Control (ABAC) in Keycloak"
+description: Build attribute-based access control in Keycloak with user attributes, token claims and regex policies, plus the three limits of the built-in policy types.
+keywords:
+  - attribute based access control
+  - attribute-based access control
+  - keycloak abac
+  - keycloak abac configuration
+  - keycloak regex policy
+  - keycloak authorization services policies
+difficulty: advanced
+time: 45 minutes
+keycloak_version: "26.8.2"
+prerequisites:
+  - Docker
+  - A Keycloak admin login
+  - Comfort with `curl` and the Admin REST API
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Attribute-Based Access Control (ABAC) in Keycloak
+
+**Attribute-based access control** decides each request from the attributes of the subject,
+the resource and the environment — `department`, `clearance`, `owner`, time of day — instead
+of from a role the user holds permanently. Keycloak has no component called "ABAC". What it
+has is three places the decision can be made, and picking the wrong one is the expensive
+mistake:
+
+1. **In your application**, from claims Keycloak put in the token. Keycloak stores and
+   asserts the attributes; your code compares them. This is what most teams should build.
+2. **In Keycloak**, with Authorization Services — resources, scopes and policies, queried
+   per request. Keycloak becomes the decision point.
+3. **In an external engine** (OPA, Cedar, a homegrown service) fed by Keycloak's claims.
+
+Option 2 is the one people mean when they ask how to configure ABAC in Keycloak, and it is
+the one with a hard ceiling: **of the ten policy providers a stock Keycloak ships, exactly
+one reads a user attribute, and none of them can read an attribute of the resource.** That
+ceiling, and where it lands, is most of this page.
+
+:::info Tested against
+
+Keycloak **26.8.2** (`quay.io/keycloak/keycloak:26.8.2 start-dev`, H2 dev database, single
+container), on 2026-12-14. Every status code, decision and byte count below is copied from a
+real run. The reference for what each setting means is the official
+[Authorization Services guide](https://www.keycloak.org/docs/latest/authorization_services/index.html);
+this page is the order to do it in, the proof it worked, and the three things it cannot do.
+
+:::
+
+## Which of the three should you build?
+
+| | Decision in your app | Decision in Keycloak | External PDP |
+|---|---|---|---|
+| Attributes of the **user** | yes, from claims | yes, `regex` policy only | yes |
+| Attributes of the **resource** | yes | **no** | yes |
+| Comparing the two (`user.dept == doc.dept`) | yes | **no**, without a deployed JAR | yes |
+| Per-request network cost | none | one round trip | one round trip |
+| Who can audit the rule | whoever reads your code | realm admins, in the console | policy repo |
+| Rule changes need a deploy | yes | no | no |
+
+The honest default is the first column. If every document in your system belongs to a
+department and users belong to departments, that comparison is one line in your handler and
+there is no mechanism in stock Keycloak that will do it for you. Move to column two when the
+rules are genuinely about the subject alone — "finance staff at clearance 2 or above" — and
+when you want them editable by an administrator rather than by a release.
+
+## Set up a realm to test against
+
+```bash
+docker run -d --name keycloak --memory 1536m -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+  -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev
+```
+
+```bash
+alias K='docker exec keycloak /opt/keycloak/bin/kcadm.sh'
+K config credentials --server http://localhost:8080 \
+  --realm master --user admin --password admin
+K create realms -s realm=abac -s enabled=true
+```
+
+## Step 1 — Make the attributes exist, and make them trustworthy
+
+ABAC is only as good as the attributes, which is why this step comes first and why it is the
+step that silently fails. On a stock realm, `unmanagedAttributePolicy` is unset, and a write
+to an attribute the realm has not declared returns **201 Created** or **204 No Content** and
+stores nothing:
+
+```bash
+K create users -r abac -s username=dana -s enabled=true \
+  -s 'attributes.department=finance' -s 'attributes.clearance=3'
+```
+
+```
+Created new user with id '84186f96-c35e-4232-9530-db000d21fcd1'
+```
+
+```bash
+K get users/84186f96-c35e-4232-9530-db000d21fcd1 -r abac
+```
+
+```json
+{
+  "id" : "84186f96-c35e-4232-9530-db000d21fcd1",
+  "username" : "dana",
+  "enabled" : true
+}
+```
+
+No `attributes` key at all. Declare the attributes in the realm's user profile instead of
+switching unmanaged attributes on — declaring them is what gives you validation and, below,
+the permission that stops a user editing their own clearance. The mechanics of that
+migration, and what each of the four policy values does, are
+[managed vs unmanaged attributes](/tutorials/users/user-profile/); the two entries this page
+needs look like this:
+
+```json
+{
+  "name": "clearance",
+  "displayName": "Clearance",
+  "validations": { "options": { "options": ["1", "2", "3"] } },
+  "permissions": { "view": ["admin", "user"], "edit": ["admin"] },
+  "multivalued": false
+}
+```
+
+Two fields there are doing security work.
+
+**`validations.options` turns a typo into a 400.** Once `department` is declared with an
+options list, a write outside it fails loudly instead of creating a department nobody has a
+policy for:
+
+```bash
+curl -X PUT ".../admin/realms/abac/users/$UID" -d '{"attributes":{"department":["marketing"]}}'
+```
+
+```json
+{"field":"department","errorMessage":"error-invalid-value","params":["department"]}
+```
+```
+status: 400
+```
+
+**`permissions.edit` decides whether the subject can rewrite its own authorization input.**
+With `edit: ["admin", "user"]` on `clearance`, the user raises her own clearance from 1 to 3
+with one call to the account API, and Keycloak is correct to allow it — you asked for it:
+
+```bash
+curl -X POST "http://localhost:8080/realms/abac/account/" \
+  -H "Authorization: Bearer $USER_TOKEN" -H "Content-Type: application/json" \
+  -d '{"username":"gail","email":"gail@example.com","firstName":"Gail","lastName":"Smith",
+       "attributes":{"department":["finance"],"clearance":["3"]}}'
+```
+
+```
+status: 204
+```
+
+```json
+{"clearance": ["3"], "department": ["finance"]}
+```
+
+With `edit: ["admin"]`, the same request is refused and the stored value is untouched:
+
+```json
+{"field":"clearance","errorMessage":"error-user-attribute-read-only","params":["Clearance"]}
+```
+```
+status: 400
+```
+
+**Any attribute you authorize on must be `edit: ["admin"]` or narrower.** This is the whole
+of attribute integrity, it is one JSON key, and it defaults the wrong way the moment someone
+copies a profile entry from a self-service field.
+
+:::tip
+`K get users/<id> -r abac --fields attributes` prints `"attributes" : { }` whether or not the
+user has any — the `--fields` filter does not descend into nested maps. Read the whole object
+when you are checking whether an attribute landed, or you will debug a storage problem that
+does not exist.
+:::
+
+## Step 2 — Put the attributes in the token
+
+A `oidc-usermodel-attribute-mapper` on the client (or better, on a shared client scope) moves
+each attribute into a claim. [Protocol mappers](/tutorials/clients/protocol-mappers/) covers
+the full field matrix; three settings matter for ABAC.
+
+```json
+{
+  "name": "clearance",
+  "protocol": "openid-connect",
+  "protocolMapper": "oidc-usermodel-attribute-mapper",
+  "config": {
+    "user.attribute": "clearance",
+    "claim.name": "clearance",
+    "jsonType.label": "int",
+    "access.token.claim": "true",
+    "introspection.token.claim": "true"
+  }
+}
+```
+
+`jsonType.label` is the one people leave on `String` and regret: with `int`, the claim is a
+number your application can compare, not a string it has to parse.
+
+```json
+{
+  "azp": "demo-app",
+  "preferred_username": "gail",
+  "department": "finance",
+  "clearance": 2
+}
+```
+
+Two claims cost **40 bytes** here — the access token went from 1,273 to 1,313 bytes. That is
+cheap, and it is cheap because it is two scalars. ABAC invites people to push a dozen
+attributes into every token, and token size is a real cliff rather than a gradient; see
+[Keycloak 431 request header fields too large](/blog/keycloak-431-token-too-large/) for where
+it lands.
+
+**Group attributes feed the same mapper.** A user with no `department` of her own, placed in
+a group carrying `department=finance`, gets the claim anyway:
+
+```bash
+K create groups -r abac -s name=finance-team -s 'attributes.department=["finance"]'
+K update users/$IVY/groups/$GID -r abac -n
+```
+
+```
+department claim = 'finance'
+```
+
+That is the scalable way to assign ABAC attributes — set them once per group, not once per
+user — and it needs no `aggregate.attrs` setting to work.
+
+## Step 3 — Enforce in your application
+
+If you chose column one, you are finished with Keycloak. Validate the token, read the claims,
+compare them to the resource you just loaded:
+
+```javascript
+// claims came from a verified access token; doc came from your database
+function canRead(claims, doc) {
+  return claims.department === doc.ownerDepartment
+      && claims.clearance >= doc.minClearance;
+}
+```
+
+The comparison on the second line is the thing Keycloak cannot do for you, and this is the
+whole reason column one is the default recommendation. The rest of this page is what happens
+if you want it in Keycloak anyway.
+
+## Step 4 — Enforce in Keycloak with Authorization Services
+
+Turn authorization on for a confidential client, and it becomes a resource server with its
+own resources, scopes and policies.
+
+```bash
+K create clients -r abac -s clientId=docs-api -s publicClient=false \
+  -s serviceAccountsEnabled=true -s authorizationServicesEnabled=true
+```
+
+Ask it what policy types exist. On 26.8.2, stock, this is the complete list:
+
+```bash
+curl ".../clients/$AID/authz/resource-server/policy/providers" -H "Authorization: Bearer $T"
+```
+
+```json
+["aggregate", "client", "client-scope", "group", "regex", "resource", "role", "scope", "time", "user"]
+```
+
+**No `js`.** JavaScript policies — the only built-in way to write an arbitrary rule — cannot
+be uploaded to the server; they have to be packaged in a JAR and deployed to
+`providers/`, after which `js` joins that list. Of the ten shipped, `regex` is the only one
+that reads an attribute of the user, and `time` is the only one that reads the environment.
+
+Create a resource, two policies and a permission:
+
+```bash
+# resource, with attributes of its own
+curl -X POST "$B/resource" -d '{"name":"finance-report","type":"urn:docs:resource:document",
+  "scopes":[{"name":"document:read"},{"name":"document:write"}],
+  "attributes":{"owner-department":["finance"],"min-clearance":["2"]}}'
+
+# subject attribute policies
+curl -X POST "$B/policy/regex" -d '{"name":"in-finance",
+  "targetClaim":"department","pattern":"^finance$","logic":"POSITIVE"}'
+curl -X POST "$B/policy/regex" -d '{"name":"clearance-2-or-more",
+  "targetClaim":"clearance","pattern":"^[23]$","logic":"POSITIVE"}'
+
+# permission: both must hold
+curl -X POST "$B/permission/scope" -d '{"name":"read-finance-report",
+  "resources":["finance-report"],"scopes":["document:read"],
+  "policies":["in-finance","clearance-2-or-more"],"decisionStrategy":"UNANIMOUS"}'
+```
+
+`decisionStrategy` is where AND and OR live: `UNANIMOUS` means every policy must pass,
+`AFFIRMATIVE` means any one of them, `CONSENSUS` means more grants than denials. For anything
+nested, an `aggregate` policy wraps a set of policies with its own strategy — that is how you
+build `(finance OR legal) AND clearance>=2`.
+
+### Verify it worked
+
+Ask for a decision with the user's own access token:
+
+```bash
+curl -X POST "http://localhost:8080/realms/abac/protocol/openid-connect/token" \
+  -H "Authorization: Bearer $USER_TOKEN" \
+  -d "grant_type=urn:ietf:params:oauth:grant-type:uma-ticket" \
+  -d "audience=docs-api" \
+  -d "permission=finance-report#document:read" \
+  -d "response_mode=decision"
+```
+
+| User | `department` | `clearance` | Result |
+|---|---|---|---|
+| gail | `finance` | `1` | `{"error":"access_denied"}` |
+| gail | `finance` | `2` | `{"result":true}` |
+| hank | `legal` | `3` | `{"error":"access_denied"}` |
+
+Note that `clearance` is a numeric claim and `^[23]$` still matched it — the regex policy
+coerces before comparing. Note also what `^[23]$` *is*: a numeric comparison written as a
+character class, which is fine for three levels and absurd for a hundred. There is no
+greater-than in a regex policy.
+
+Drop `response_mode=decision` and you get an RPT instead — a signed token carrying the
+granted permissions, **1,445 bytes** against the 1,313-byte bearer token it was built from.
+Caching it is what keeps the round trip off the hot path.
+
+On this hardware the decision call ran at a **median of 4.7 ms, p90 6.9 ms**, against
+**5.0 ms / 7.0 ms** for a plain token introspection on the same server and loop. Policy
+evaluation is not what you are paying for. The round trip is, and you were probably already
+making one.
+
+## The three things built-in policies cannot do
+
+**1. They never see the resource's attributes.** `finance-report` above carries
+`owner-department: finance` and `min-clearance: 2`. Those values are stored, visible in the
+admin console, and consulted by nothing. Attach a type-wide permission — the obvious way to
+avoid writing one permission per document — and the leak is immediate:
+
+```bash
+curl -X POST "$B/resource" -d '{"name":"legal-brief","type":"urn:docs:resource:document",
+  "scopes":[{"name":"document:read"}],"attributes":{"owner-department":["legal"]}}'
+
+curl -X POST "$B/permission/scope" -d '{"name":"read-any-document",
+  "resourceType":"urn:docs:resource:document","scopes":["document:read"],
+  "policies":["in-finance","clearance-2-or-more"],"decisionStrategy":"UNANIMOUS"}'
+```
+
+```bash
+# gail is in finance, clearance 2. legal-brief belongs to legal.
+... -d "permission=legal-brief#document:read" -d "response_mode=decision"
+```
+
+```json
+{"result":true}
+```
+
+The policy asked "is this user in finance?", got yes, and granted read on a legal document.
+Without per-resource permissions there is no expressible link between the user's attribute
+and the resource's, so the practical shape is one permission per *rule combination*: with
+five departments and three clearance levels that is up to fifteen policies and fifteen
+permissions, maintained by hand, and it does not compose with a per-document owner.
+
+**2. A multi-valued claim is resolved to one value.** Give a user two departments and the
+claim becomes an array. The regex policy does not test the elements:
+
+| `department` claim | pattern | decision |
+|---|---|---|
+| `["finance"]` | `^finance$` | `{"result":true}` |
+| `["legal","finance"]` | `^finance$` | `access_denied` |
+| `["legal","finance"]` | `finance` (unanchored) | `access_denied` |
+| `["legal","finance"]` | `^legal$` | `{"result":true}` |
+
+One element wins and the rest are invisible, and the element that wins is not one you set —
+Keycloak does not preserve the order you wrote the attribute in. This is the failure mode to
+be frightened of: it is correct in development, where everyone has one department, and starts
+silently denying the moment a real user belongs to two. If you authorize on an attribute,
+declare it `"multivalued": false` so the realm refuses the second value, rather than finding
+out here. A single-valued mapper over a two-valued attribute is no protection — it collapses
+the claim to one value just as quietly.
+
+**3. Pushed claims do not reach a regex policy.** The UMA grant lets a confidential client
+push extra claims into the evaluation, which looks like the way to hand Keycloak the
+resource's attributes. It is parsed — a malformed `claim_token` returns
+`{"error":"invalid_request","error_description":"Invalid claims"}`, and a public client is
+refused outright with `Public clients are not allowed to send claims` — but a `regex` policy
+targeting a pushed-only claim was denied in every run, and pushing `department=finance` for a
+user whose token says `legal` did not change the decision. Pushed claims live in the
+evaluation *context*, which only a JavaScript policy reads. They are not an escape hatch
+unless you are already deploying a JAR.
+
+Which leaves the honest summary: if your rule compares two attributes, enforce it in your
+application or in an external engine, and use Keycloak to assert the attributes and sign them.
+That is column one of the table at the top, and the measurements above are the argument for it.
+
+## The one environment attribute that does work
+
+`time` is the exception — a policy that reads something other than the subject, with no code
+and no JAR:
+
+```bash
+curl -X POST "$B/policy/time" -d '{"name":"business-hours","hour":"9","hourEnd":"17"}'
+```
+
+At 07:22 UTC that permission returned `access_denied`; widened to `"hour":"0","hourEnd":"23"`
+the same request returned `{"result":true}`. The clock is the **server's**, not the user's, so
+a policy written for one office is wrong for the next timezone. Pair it with `aggregate` to
+express "finance staff, during business hours".
+
+## When it goes wrong
+
+**The attribute is not in the token.** Check the user actually has it — read the whole user
+object, not `--fields attributes` — then check the mapper is on a client scope the client
+requests, not on a different client. An attribute that exists and a claim that is emitted are
+two separate failures with one symptom.
+
+**Every decision is `access_denied`, including ones that should pass.** Confirm the claim name
+in `targetClaim` matches the claim in the token exactly, then check the claim is not an array
+(limit 2 above). If the policy worked yesterday, someone added a second value to somebody's
+attribute.
+
+**`invalid_grant` on the UMA call.** The user's token must come from a client that is allowed
+the flow, and the realm's user profile makes `email`, `firstName` and `lastName` required for
+end users — a password grant for a user missing any of them fails with
+`"Account is not fully set up"` before authorization is reached. See
+[Keycloak invalid_grant](/blog/keycloak-invalid-grant/) for the other causes.
+
+**`403` from the resource server rather than `access_denied` from the token endpoint.** Those
+are different layers: one is the policy decision, the other is the adapter or the admin API
+refusing the call at all. [Keycloak 403 Forbidden](/blog/keycloak-403-forbidden/) separates
+the three surfaces.
+
+**Permissions multiply faster than you expected.** That is not a bug, it is limit 1 arriving.
+Count the rule combinations before you build, and move the comparison into the application
+when the count passes a dozen.
+
+## Next steps
+
+- [Keycloak roles, composite roles, and groups](/tutorials/authorization/roles-and-groups/) —
+  the other model, and the one that is cheaper whenever it fits. Most systems need both.
+- [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — declaring the
+  attributes this page authorizes on, and the four policy values in full.
+- [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
+  every other way an attribute reaches the token.
+- [Keycloak fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/)
+  — the same resource/scope/policy engine applied to administering Keycloak itself.
+- [Keycloak as an IAM system](/docs/keycloak/iam/) — where authorization sits relative to
+  federation and brokering.
+- Official reference:
+  [Authorization Services](https://www.keycloak.org/docs/latest/authorization_services/index.html),
+  [Policy types](https://www.keycloak.org/docs/latest/authorization_services/index.html#_policy_overview)
+  and [Obtaining permissions](https://www.keycloak.org/docs/latest/authorization_services/index.html#_service_obtaining_permissions).
+- Clean up: `docker rm -f keycloak`.
+
+<ProductionNote />
