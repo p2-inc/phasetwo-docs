@@ -151,6 +151,7 @@ module.exports = {
       link: { type: "generated-index" },
       items: [
         "extending/first-spi",
+        "extending/custom-authenticator",
         "extending/event-listener",
         "extending/user-storage-readonly",
         "extending/user-storage-advanced",

@@ -214,14 +214,17 @@ is the next step:
 2. [Build a custom Keycloak authentication flow](/tutorials/authentication/custom-flows/) —
    how far you get without writing any code
 3. [Your first Keycloak SPI: build, package, deploy](/tutorials/extending/first-spi/)
-4. [Keycloak Event Listener SPI: ship events off-box](/tutorials/extending/event-listener/) —
+4. [Keycloak custom authenticator, end to end](/tutorials/extending/custom-authenticator/) —
+   a step inside the login itself: the form, the challenge calls, and where the execution has
+   to sit
+5. [Keycloak Event Listener SPI: ship events off-box](/tutorials/extending/event-listener/) —
    the first provider most people need, and the delivery problem it hands you
-5. [Keycloak User Storage SPI: read-only lookup](/tutorials/extending/user-storage-readonly/)
+6. [Keycloak User Storage SPI: read-only lookup](/tutorials/extending/user-storage-readonly/)
    — a real provider, federating an external user store
-6. [Keycloak User Storage SPI: writes, queries, caching](/tutorials/extending/user-storage-advanced/)
+7. [Keycloak User Storage SPI: writes, queries, caching](/tutorials/extending/user-storage-advanced/)
    — the same provider made searchable and writable, and what each capability costs
 
-Custom authenticators and REST endpoints build on the same packaging.
+Custom REST endpoints and protocol mappers build on the same packaging.
 *(Coming soon.)*
 
 **Branding the pages your users actually see** — the login screen is the one Keycloak page
