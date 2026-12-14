@@ -125,6 +125,7 @@ module.exports = {
       link: { type: "generated-index" },
       items: [
         "admin/fine-grained-permissions-v2",
+        "admin/delegated-administration",
         "admin/realm-keys",
         "admin/email-xoauth2",
       ],

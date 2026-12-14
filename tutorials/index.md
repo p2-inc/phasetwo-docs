@@ -182,7 +182,9 @@ giving them the realm:
 
 1. [Your first realm, client, and user](/tutorials/getting-started/first-realm-client-user/)
 2. [Keycloak fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/)
-3. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/) — how to
+3. [Keycloak tenant admins: let a customer manage users](/tutorials/admin/delegated-administration/)
+   — the B2B case, in their own realm or as an organization in yours
+4. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/) — how to
    grant that scoped role, and everything else, from a script
 
 Realm key rotation and what to do when a key leaks is
