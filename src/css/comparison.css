@@ -1342,3 +1342,116 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ================= HUB MATRIX (filterable comparison) ================= */
+.kcvs .mx-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+  margin: 0 auto 14px;
+  max-width: 900px;
+}
+.kcvs .mx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+.kcvs .mx-chip:hover {
+  border-color: rgba(63, 161, 227, 0.45);
+  color: var(--ink);
+}
+.kcvs .mx-chip.on {
+  background: rgba(63, 161, 227, 0.12);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.kcvs .mx-chip.clear {
+  border-style: dashed;
+}
+.kcvs .mx-chip svg {
+  flex: none;
+}
+.kcvs .mx-count {
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 18px;
+}
+.kcvs .mx-table {
+  min-width: 1180px;
+}
+.kcvs .mx-table td {
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.kcvs .mx-note {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.kcvs .mx-note a {
+  font-weight: 500;
+  white-space: normal;
+}
+.kcvs .mx-table .mx-yes,
+.kcvs .mx-table .mx-part,
+.kcvs .mx-table .mx-no {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.kcvs .mx-table .mx-yes {
+  color: var(--success);
+  background: rgba(46, 160, 97, 0.12);
+}
+.kcvs .mx-table .mx-part {
+  color: #d08a24;
+  background: rgba(208, 138, 36, 0.14);
+}
+.kcvs .mx-table .mx-no {
+  color: var(--muted);
+  background: rgba(127, 127, 127, 0.12);
+}
+.kcvs pre {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.kcvs .wrap > h3 {
+  font-size: 19px;
+  margin: 30px 0 10px;
+}
+.kcvs .wrap > p,
+.kcvs .wrap > ul {
+  color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1.65;
+}
+.kcvs .wrap > ul > li {
+  margin-bottom: 14px;
+}
+@media (max-width: 720px) {
+  .kcvs .mx-filters {
+    justify-content: flex-start;
+  }
+}
