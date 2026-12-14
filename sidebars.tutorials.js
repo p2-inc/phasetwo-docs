@@ -57,6 +57,7 @@ module.exports = {
       link: { type: "generated-index" },
       items: [
         "authorization/roles-and-groups",
+        "authorization/abac",
         "authorization/multi-tenancy",
       ],
     },

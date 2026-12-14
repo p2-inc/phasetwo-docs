@@ -70,7 +70,10 @@ puts in the token:
 3. [Spring Boot Keycloak authentication](/tutorials/securing-applications/spring-boot/)
 4. [Keycloak fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/)
 
-Client scopes and fine-grained authorization build on the same objects. *(Coming soon.)*
+When the rule is about an attribute rather than a role, carry on to
+[attribute-based access control (ABAC) in Keycloak](/tutorials/authorization/abac/) — what
+the built-in policy types can decide, and the three things they cannot. Client scopes build
+on the same objects. *(Coming soon.)*
 
 **Adding a second factor, or dropping the password** — turn MFA on for everyone, not just
 the people who opt in, then go passwordless:
@@ -174,8 +177,10 @@ Inactivity policies build on the same engine. *(Coming soon.)*
 3. [Keycloak SCIM API: enable it and connect a client](/tutorials/scim/getting-started/)
 
 What each tenant model puts in the token is
-[protocol mappers](/tutorials/clients/protocol-mappers/). Client scopes and fine-grained
-authorization build on the same track. *(Coming soon.)*
+[protocol mappers](/tutorials/clients/protocol-mappers/), and deciding access from those
+claims is
+[attribute-based access control (ABAC)](/tutorials/authorization/abac/). Client scopes build
+on the same track. *(Coming soon.)*
 
 **Delegating realm administration** — give someone admin rights over part of a realm without
 giving them the realm:
