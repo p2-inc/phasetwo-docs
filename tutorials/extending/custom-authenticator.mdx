@@ -1,0 +1,941 @@
+---
+id: custom-authenticator
+title: "Keycloak Custom Authenticator, End to End"
+description: "Build, package and bind a Keycloak custom authenticator: the form template inside the jar, which context call to make, and where the execution has to sit."
+keywords:
+  - keycloak custom authenticator
+  - keycloak authenticator spi
+  - AuthenticatorFactory
+  - keycloak authentication flow custom step
+  - keycloak authenticator form
+  - keycloak authenticator config
+difficulty: intermediate
+time: 60 minutes
+keycloak_version: "26.8.2"
+prerequisites:
+  - Docker
+  - JDK 21 and Maven
+  - A Keycloak admin login
+  - Comfort packaging a provider jar
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak Custom Authenticator, End to End
+
+A **Keycloak custom authenticator** is a step you insert into an authentication flow. Four
+pieces have to line up before a user ever sees it:
+
+1. An `Authenticator` with `authenticate()` to show something and `action()` to process what
+   came back.
+2. An `AuthenticatorFactory` that names it, declares which requirement settings it accepts,
+   and declares its configuration properties.
+3. A **FreeMarker template** shipped inside the jar under `theme-resources/templates/`, if
+   the step has a form. Without it `createForm()` throws at request time, not at startup.
+4. An **execution** bound into a flow at the right nesting level, set to `REQUIRED`, and
+   given a configuration. Deploying the jar does none of this.
+
+Step 4 is where most of the lost time is. Put the execution at the top level of the `browser`
+flow — the obvious place — and the login breaks in a way that reads as a password problem.
+That failure, with its log line, is in [Where the execution has to sit](#where-the-execution-has-to-sit).
+
+:::info Tested against
+
+Keycloak **26.8.2** (`quay.io/keycloak/keycloak:26.8.2`, `start-dev`, H2 dev database, single
+container), built with Temurin JDK 25 targeting release 21, Maven 3.9.15. Every log line,
+HTTP status and JSON body below is copied from a real run on 2026-12-14. The official
+[Server Developer Guide — Authentication SPI](https://www.keycloak.org/docs/latest/server_development/index.html#_auth_spi)
+is the reference for what the interfaces mean; it describes the classes and stops at the
+admin-console screenshots. This page is the flow binding, the form plumbing, and what each
+`context` call actually does to a running login.
+
+:::
+
+## What you'll build
+
+An **access code gate**: a form in front of the normal username and password step that asks
+for a shared code, configured per execution, with a wrong-code limit. It is the thing people
+ask for when they put a realm in front of a private beta or an internal environment.
+
+It is deliberately a weak secret — one code, shared by everyone, sitting in realm
+configuration. [When not to do this](#when-not-to-write-an-authenticator) is honest about
+that. The point is the mechanics, and they are identical whether the secret is a shared
+string or a per-user code you deliver out of band.
+
+If you have not packaged a provider jar before, read
+[Your first Keycloak SPI](/tutorials/extending/first-spi/) first — the `META-INF/services`
+file, the rebuild, and the three ways to prove a jar loaded are all covered there and are
+not repeated here.
+
+## The two methods, and which one runs
+
+```
+GET  /realms/demo/protocol/openid-connect/auth   ->  authenticate(context)
+                                                       context.challenge(form)
+                                                          |
+                                                     user submits
+                                                          |
+POST /realms/demo/login-actions/authenticate     ->  action(context)
+                                                       context.success()
+```
+
+`authenticate()` is called when the flow reaches your execution. `action()` is called when
+the browser posts back to `url.loginAction`. They are separate requests against separate
+provider instances, so **anything you need in `action()` has to be stored**, not held in a
+field. The store is the authentication session:
+
+```java
+context.getAuthenticationSession().setAuthNote("access-code-attempts", "1");
+context.getAuthenticationSession().getAuthNote("access-code-attempts");
+```
+
+Auth notes live for the authentication session — the login attempt — and are discarded when
+it ends. That is the right lifetime for a challenge counter, a generated code, or a nonce.
+User session notes outlive login and are the wrong tool here.
+
+## Which `context` call to make
+
+This is the decision the official page lists but does not make for you. All six end the
+method; what differs is what the flow does next.
+
+| Call | Flow result | Use it when |
+|---|---|---|
+| `context.success()` | Execution SUCCESS, flow continues | The user satisfied this step |
+| `context.challenge(response)` | Execution CHALLENGED, response rendered | First render of your form |
+| `context.forceChallenge(response)` | Same, but the flow may not skip it | Re-render after a non-credential error |
+| `context.failureChallenge(error, response)` | Renders, **and** logs a failed login | Re-render after a wrong credential |
+| `context.failure(error[, response])` | The whole flow fails now | The attempt is over |
+| `context.attempted()` | Execution ATTEMPTED — **not** success | Only on an `ALTERNATIVE` execution |
+
+The last row is a trap and it is worth being precise about. `attempted()` reads like "skip
+me", and on an `ALTERNATIVE` execution that is what it does. On a `REQUIRED` one it ends the
+subflow. From `DefaultAuthenticationFlow.processFlow` in 26.8.2:
+
+```java
+requiredElementsSuccessful &= processor.isSuccessful(required) || isSetupRequired(required);
+if (response != null) {
+    return response;
+}
+// Some required elements were not successful and did not return response.
+// We can break as we know that the whole subflow would be considered unsuccessful as well
+if (!requiredElementsSuccessful) {
+    break;
+}
+```
+
+A `REQUIRED` execution that returns ATTEMPTED is not SUCCESS, so the loop breaks and **every
+later `REQUIRED` execution in that subflow never runs**. We shipped a version of this
+authenticator that called `attempted()` when it found no configuration, put it in front of
+the Username Password Form, and got this:
+
+```
+DEBUG [org.keycloak.authentication.DefaultAuthenticationFlow] processFlow: browser-access-code forms
+WARN  [io.example.keycloak.auth.AccessCodeAuthenticator] access-code execution 6f8826ba... has no code configured; skipping
+DEBUG [org.keycloak.authentication.DefaultAuthenticationFlow] authenticator ATTEMPTED: access-code
+WARN  [org.keycloak.services] KC-SERVICES0013: Failed authentication: org.keycloak.authentication.AuthenticationFlowException
+```
+
+The password form is never reached, the flow ends with no authenticated user, and the browser
+gets HTTP 400 and **"Invalid username or password."** — on a GET, before anyone typed a
+username. The code below fails closed instead.
+
+## 1. The pom
+
+Same four `provided` dependencies as any provider, plus one:
+
+```xml title="pom.xml (dependencies only)"
+<dependencies>
+  <dependency>
+    <groupId>org.keycloak</groupId>
+    <artifactId>keycloak-core</artifactId>
+    <scope>provided</scope>
+  </dependency>
+  <dependency>
+    <groupId>org.keycloak</groupId>
+    <artifactId>keycloak-server-spi</artifactId>
+    <scope>provided</scope>
+  </dependency>
+  <dependency>
+    <groupId>org.keycloak</groupId>
+    <artifactId>keycloak-server-spi-private</artifactId>
+    <scope>provided</scope>
+  </dependency>
+  <dependency>
+    <groupId>org.keycloak</groupId>
+    <artifactId>keycloak-services</artifactId>
+    <scope>provided</scope>
+  </dependency>
+  <dependency>
+    <groupId>org.jboss.logging</groupId>
+    <artifactId>jboss-logging</artifactId>
+    <scope>provided</scope>
+  </dependency>
+</dependencies>
+```
+
+`keycloak-services` is the new one. `org.keycloak.events.Errors`, `Messages`, and the
+`AuthenticatorUtils` helpers live there, and nothing else pulls it in. It is not free:
+`mvn dependency:tree` goes from **21 artifacts to 170** when you add it, including Quarkus,
+Vert.x and OpenTelemetry. All `provided`, so none of it lands in your jar — but your IDE
+will now autocomplete thousands of server-internal classes that are not API. Import from it
+deliberately.
+
+Keep `<maven.compiler.release>21</maven.compiler.release>` and
+`<keycloak.version>26.8.2</keycloak.version>` as in
+[Your first Keycloak SPI](/tutorials/extending/first-spi/).
+
+## 2. The factory
+
+The factory is read by the admin console to decide what your step looks like and what an
+administrator may do with it.
+
+```java title="src/main/java/io/example/keycloak/auth/AccessCodeAuthenticatorFactory.java"
+package io.example.keycloak.auth;
+
+import java.util.List;
+import org.keycloak.Config;
+import org.keycloak.authentication.Authenticator;
+import org.keycloak.authentication.AuthenticatorFactory;
+import org.keycloak.models.AuthenticationExecutionModel.Requirement;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.provider.ProviderConfigProperty;
+
+public class AccessCodeAuthenticatorFactory implements AuthenticatorFactory {
+
+    public static final String PROVIDER_ID = "access-code";
+
+    public static final String CONF_CODE = "code";
+    public static final String CONF_MAX_ATTEMPTS = "maxAttempts";
+    public static final String CONF_HINT = "hint";
+
+    private static final Requirement[] REQUIREMENT_CHOICES = {
+        Requirement.REQUIRED,
+        Requirement.DISABLED
+    };
+
+    private static final AccessCodeAuthenticator SINGLETON = new AccessCodeAuthenticator();
+
+    @Override
+    public String getId() {
+        return PROVIDER_ID;
+    }
+
+    @Override
+    public Authenticator create(KeycloakSession session) {
+        return SINGLETON;
+    }
+
+    @Override
+    public String getDisplayType() {
+        return "Access Code";
+    }
+
+    @Override
+    public String getHelpText() {
+        return "Requires a shared access code before the rest of the flow runs.";
+    }
+
+    @Override
+    public String getReferenceCategory() {
+        return null;
+    }
+
+    @Override
+    public boolean isConfigurable() {
+        return true;
+    }
+
+    @Override
+    public boolean isUserSetupAllowed() {
+        return false;
+    }
+
+    @Override
+    public Requirement[] getRequirementChoices() {
+        return REQUIREMENT_CHOICES;
+    }
+
+    @Override
+    public List<ProviderConfigProperty> getConfigProperties() {
+        ProviderConfigProperty code = new ProviderConfigProperty();
+        code.setName(CONF_CODE);
+        code.setLabel("Access code");
+        code.setType(ProviderConfigProperty.PASSWORD);
+        code.setHelpText("The code a user must enter before the flow continues.");
+        code.setSecret(true);
+
+        ProviderConfigProperty maxAttempts = new ProviderConfigProperty();
+        maxAttempts.setName(CONF_MAX_ATTEMPTS);
+        maxAttempts.setLabel("Max attempts");
+        maxAttempts.setType(ProviderConfigProperty.STRING_TYPE);
+        maxAttempts.setDefaultValue("3");
+        maxAttempts.setHelpText("Wrong codes allowed before the authentication session is failed.");
+
+        ProviderConfigProperty hint = new ProviderConfigProperty();
+        hint.setName(CONF_HINT);
+        hint.setLabel("Hint");
+        hint.setType(ProviderConfigProperty.STRING_TYPE);
+        hint.setHelpText("Shown above the input. Do not put the code in it.");
+
+        return List.of(code, maxAttempts, hint);
+    }
+
+    @Override
+    public void init(Config.Scope config) {
+    }
+
+    @Override
+    public void postInit(KeycloakSessionFactory factory) {
+    }
+
+    @Override
+    public void close() {
+    }
+}
+```
+
+Five of those methods decide things you cannot change later without confusing an
+administrator:
+
+| Method | What it controls | What we chose, and why |
+|---|---|---|
+| `getId()` | The provider id in every API, config key and export | `access-code`. Changing it orphans every execution already bound |
+| `getRequirementChoices()` | The radio buttons an admin sees | `REQUIRED`, `DISABLED`. Offering `ALTERNATIVE` would let the flow satisfy this level some other way and skip the gate |
+| `create()` | Instance per request | Returns a singleton — safe only because the class holds no state. Keep state in the auth session |
+| `isUserSetupAllowed()` | Whether `setRequiredActions()` ever runs | `false`. There is nothing for a user to enrol |
+| `getReferenceCategory()` | Brute-force bookkeeping | `null`. See [Brute force](#brute-force-will-not-help-you-here) |
+
+`setSecret(true)` on the code property is worth having. The admin REST API then returns it
+masked, and — verified by round-tripping it — a `kcadm update` that writes the mask back does
+**not** overwrite the stored value:
+
+```json
+{
+  "id" : "ebe54077-c951-49c8-9cb0-a223aea320f1",
+  "alias" : "beta-gate",
+  "config" : {
+    "maxAttempts" : "5",
+    "code" : "**********",
+    "hint" : "Ask the project channel for the code."
+  }
+}
+```
+
+Submitting `**********` as the access code after that update was rejected and `open-sesame`
+still worked.
+
+## 3. The authenticator
+
+```java title="src/main/java/io/example/keycloak/auth/AccessCodeAuthenticator.java"
+package io.example.keycloak.auth;
+
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
+import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.authentication.AuthenticationFlowError;
+import org.keycloak.authentication.Authenticator;
+import org.keycloak.events.Errors;
+import org.keycloak.models.AuthenticatorConfigModel;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
+import org.keycloak.models.UserModel;
+import org.keycloak.models.utils.FormMessage;
+
+public class AccessCodeAuthenticator implements Authenticator {
+
+    private static final Logger log = Logger.getLogger(AccessCodeAuthenticator.class);
+
+    static final String FORM_TEMPLATE = "access-code.ftl";
+    static final String FORM_PARAM = "access_code";
+    static final String AUTH_NOTE_ATTEMPTS = "access-code-attempts";
+
+    @Override
+    public void authenticate(AuthenticationFlowContext context) {
+        String expected = configuredCode(context);
+        if (expected == null) {
+            // Fail closed. attempted() here would end the subflow silently: a REQUIRED
+            // execution that is not SUCCESS stops every later REQUIRED execution in the
+            // same subflow, and the login dies as "Invalid username or password".
+            log.errorf("access-code execution %s has no code configured; denying",
+                    context.getExecution().getId());
+            context.getEvent().error(Errors.INVALID_CONFIG);
+            context.failure(AuthenticationFlowError.INTERNAL_ERROR);
+            return;
+        }
+        context.challenge(form(context, null));
+    }
+
+    @Override
+    public void action(AuthenticationFlowContext context) {
+        String expected = configuredCode(context);
+        MultivaluedMap<String, String> formData =
+                context.getHttpRequest().getDecodedFormParameters();
+        String submitted = formData.getFirst(FORM_PARAM);
+
+        if (expected != null && expected.equals(submitted)) {
+            context.getAuthenticationSession().removeAuthNote(AUTH_NOTE_ATTEMPTS);
+            context.success();
+            return;
+        }
+
+        int attempts = bumpAttempts(context);
+        int max = configuredMaxAttempts(context);
+        log.infof("access-code rejected: attempt %d of %d", attempts, max);
+
+        if (attempts >= max) {
+            context.getEvent().error(Errors.ACCESS_DENIED);
+            context.failure(AuthenticationFlowError.ACCESS_DENIED,
+                    context.form()
+                            .setError("accessCodeTooManyAttempts")
+                            .createErrorPage(Response.Status.FORBIDDEN));
+            return;
+        }
+
+        context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS,
+                form(context, new FormMessage(FORM_PARAM, "accessCodeInvalid")));
+    }
+
+    private Response form(AuthenticationFlowContext context, FormMessage error) {
+        var form = context.form()
+                .setExecution(context.getExecution().getId())
+                .setAttribute("accessCodeHint", configuredHint(context));
+        if (error != null) {
+            form.addError(error);
+        }
+        return form.createForm(FORM_TEMPLATE);
+    }
+
+    private int bumpAttempts(AuthenticationFlowContext context) {
+        var authSession = context.getAuthenticationSession();
+        String current = authSession.getAuthNote(AUTH_NOTE_ATTEMPTS);
+        int attempts = current == null ? 0 : Integer.parseInt(current);
+        attempts++;
+        authSession.setAuthNote(AUTH_NOTE_ATTEMPTS, String.valueOf(attempts));
+        return attempts;
+    }
+
+    private String configuredCode(AuthenticationFlowContext context) {
+        AuthenticatorConfigModel config = context.getAuthenticatorConfig();
+        if (config == null || config.getConfig() == null) {
+            return null;
+        }
+        String code = config.getConfig().get(AccessCodeAuthenticatorFactory.CONF_CODE);
+        return (code == null || code.isBlank()) ? null : code;
+    }
+
+    private String configuredHint(AuthenticationFlowContext context) {
+        AuthenticatorConfigModel config = context.getAuthenticatorConfig();
+        if (config == null || config.getConfig() == null) {
+            return "";
+        }
+        String hint = config.getConfig().get(AccessCodeAuthenticatorFactory.CONF_HINT);
+        return hint == null ? "" : hint;
+    }
+
+    private int configuredMaxAttempts(AuthenticationFlowContext context) {
+        AuthenticatorConfigModel config = context.getAuthenticatorConfig();
+        String raw = (config == null || config.getConfig() == null)
+                ? null
+                : config.getConfig().get(AccessCodeAuthenticatorFactory.CONF_MAX_ATTEMPTS);
+        try {
+            return raw == null ? 3 : Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            log.warnf("access-code maxAttempts is not a number: %s", raw);
+            return 3;
+        }
+    }
+
+    @Override
+    public boolean requiresUser() {
+        return false;
+    }
+
+    @Override
+    public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) {
+        return true;
+    }
+
+    @Override
+    public void setRequiredActions(KeycloakSession session, RealmModel realm, UserModel user) {
+    }
+
+    @Override
+    public void close() {
+    }
+}
+```
+
+Four details in there are not obvious:
+
+**`requiresUser()` returns `false`.** This step runs before anyone has typed a username, so
+`context.getUser()` is `null` throughout. Return `true` with no user set and the flow throws
+before your code runs, with a message that says exactly what happened:
+
+```
+authenticator 'access-code' requires user to be set in the authentication context by
+previous authenticators, but user is not set yet
+```
+
+Any authenticator that validates a specific user's credential returns `true`; a gate, a
+captcha, or an identity-first step returns `false`.
+
+**Build the form with `context.form()`, never with
+`session.getProvider(LoginFormsProvider.class)`.** The context version arrives pre-wired with
+the action URL, the execution id, the authentication session, the user and the posted form
+data. The explicit `setExecution()` above is belt-and-braces — `context.form()` has already
+called it in 26.8.2 — but a provider you fetch from the session yourself has none of it, and
+`url.loginAction` then carries no `execution` parameter. `AuthenticationProcessor` compares
+that parameter against the `CURRENT_AUTHENTICATION_EXECUTION` auth note and treats a mismatch
+as a page refresh, so the symptom is Keycloak's **"Page expired"** screen on a form that
+looked perfect.
+
+**The `FormMessage` field name matches the input name.** `new FormMessage("access_code",
+"accessCodeInvalid")` is what makes `messagesPerField.existsError('access_code')` true in the
+template. Get the field name wrong and the message silently renders nowhere.
+
+**`context.getEvent().error(...)` before failing.** Everything a browser sees on a failed
+login is deliberately vague — see
+[username enumeration](/docs/security/username-enumeration/) for why. The event log is where
+the real reason goes, and it is the only place anyone will find it.
+
+## 4. The form template, inside the jar
+
+A provider that calls `createForm()` needs its template on the theme's lookup path. Shipping
+it under `theme-resources/templates/` in the jar puts it there for **every** login theme,
+including whatever the customer forked:
+
+```
+src/main/resources/
+├── META-INF/services/org.keycloak.authentication.AuthenticatorFactory
+└── theme-resources/
+    ├── templates/access-code.ftl
+    └── messages/messages_en.properties
+```
+
+```html title="src/main/resources/theme-resources/templates/access-code.ftl"
+<#import "template.ftl" as layout>
+<@layout.registrationLayout displayMessage=!messagesPerField.existsError('access_code'); section>
+  <#if section = "header">
+    ${msg("accessCodeTitle")}
+  <#elseif section = "form">
+    <#if accessCodeHint?has_content><p>${kcSanitize(accessCodeHint)?no_esc}</p></#if>
+    <form id="kc-access-code-form" class="${properties.kcFormClass!}"
+          action="${url.loginAction}" method="post">
+      <div class="${properties.kcFormGroupClass!}">
+        <label for="access_code" class="${properties.kcLabelClass!}">${msg("accessCodeLabel")}</label>
+        <input id="access_code" name="access_code" type="text" autocomplete="off" autofocus
+               class="${properties.kcInputClass!}"
+               aria-invalid="<#if messagesPerField.existsError('access_code')>true</#if>"/>
+        <#if messagesPerField.existsError('access_code')>
+          <span id="input-error-access-code" class="${properties.kcInputErrorMessageClass!}" aria-live="polite">
+            ${kcSanitize(messagesPerField.get('access_code'))?no_esc}
+          </span>
+        </#if>
+      </div>
+      <div id="kc-form-buttons" class="${properties.kcFormButtonsClass!}">
+        <input class="${properties.kcButtonClass!} ${properties.kcButtonPrimaryClass!} ${properties.kcButtonBlockClass!} ${properties.kcButtonLargeClass!}"
+               name="submit" id="kc-submit" type="submit" value="${msg("doSubmit")}"/>
+      </div>
+    </form>
+  </#if>
+</@layout.registrationLayout>
+```
+
+Importing `template.ftl` and wrapping everything in `registrationLayout` is what makes the
+page inherit the realm's theme — logo, colours, the `properties.kc*` class names. Write raw
+HTML instead and your step is the one screen in the login journey that looks wrong. The same
+mechanism is how a [custom Keycloak login theme](/tutorials/customization/login-theme/)
+restyles your form without you shipping a new jar.
+
+Every `${msg("...")}` key has to exist:
+
+```properties title="src/main/resources/theme-resources/messages/messages_en.properties"
+accessCodeTitle=Access code required
+accessCodeLabel=Access code
+accessCodeInvalid=That access code is not valid.
+accessCodeTooManyAttempts=Too many incorrect access codes. Start again.
+```
+
+The template name is resolved on the request, not at startup, so a typo there is a server
+that boots perfectly and answers the login with HTTP 500:
+
+```
+ERROR [org.keycloak.forms.login.freemarker.FreeMarkerLoginFormsProvider] Failed to process
+template: org.keycloak.theme.FreeMarkerException: Failed to process template no-such-template.ftl
+Caused by: freemarker.template.TemplateNotFoundException: Template not found for name "no-such-template.ftl".
+```
+
+There is no fallback and no warning for a message key that is missing — FreeMarker renders the key
+itself. We renamed `accessCodeTitle` to check, and the login page heading became:
+
+```
+id="kc-page-title">    accessCodeTitleMissingKey
+```
+
+Add `messages_de.properties`, `messages_fr.properties` and so on beside the English file,
+switch internationalization on for the realm, and Keycloak resolves them by locale with no
+further wiring.
+
+## 5. Build and deploy
+
+```bash
+mvn -q package
+unzip -l target/access-code-authenticator-1.0.0.jar
+```
+
+```
+       56  META-INF/services/org.keycloak.authentication.AuthenticatorFactory
+     1487  theme-resources/templates/access-code.ftl
+      309  theme-resources/messages/messages_en.properties
+     7492  io/example/keycloak/auth/AccessCodeAuthenticator.class
+     3879  io/example/keycloak/auth/AccessCodeAuthenticatorFactory.class
+```
+
+Those five entries are the whole extension. Deploy and restart:
+
+```bash
+mkdir -p ~/kc-providers
+cp target/access-code-authenticator-1.0.0.jar ~/kc-providers/
+
+docker run -d --name kc -p 127.0.0.1:8080:8080 \
+  -v ~/kc-providers:/opt/keycloak/providers \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev
+```
+
+```
+WARN [org.keycloak.services] (build-2) KC-SERVICES0047: access-code
+(io.example.keycloak.auth.AccessCodeAuthenticatorFactory) is implementing the internal SPI
+authenticator. This SPI is internal and may change without notice
+```
+
+Expected — the authenticator SPI is one of the internal ones, and that line is the first
+proof your factory was found. Ask the server what it sees:
+
+```bash
+docker exec kc /opt/keycloak/bin/kcadm.sh config credentials \
+  --server http://localhost:8080 --realm master --user admin --password admin
+docker exec kc /opt/keycloak/bin/kcadm.sh get authentication/authenticator-providers \
+  -r master | jq '.[] | select(.id=="access-code")'
+```
+
+```json
+{
+  "displayName": "Access Code",
+  "description": "Requires a shared access code before the rest of the flow runs.",
+  "id": "access-code"
+}
+```
+
+That endpoint — not `serverinfo` — is the one that proves the admin console will offer your
+step, and that `getDisplayType()` and `getHelpText()` reached it. `serverinfo` will list the
+provider under `.providers.authenticator` either way, with nothing in it:
+`{"order": 0}`, because this factory does not implement `ServerInfoAwareProviderFactory`.
+
+:::tip Stop writing the service file by hand
+Add `com.google.auto.service:auto-service` as an annotation processor path and put
+`@AutoService(AuthenticatorFactory.class)` on the factory. The build generates
+`META-INF/services/org.keycloak.authentication.AuthenticatorFactory` with the right name and
+the right contents. Verified on this project: deleting the hand-written file and adding the
+annotation produced a byte-identical entry. Phase Two's
+[magic link extension](https://github.com/p2-inc/keycloak-magic-link) registers all of its
+providers this way.
+:::
+
+## Where the execution has to sit
+
+Now bind it. The obvious move — add the execution to a copy of the `browser` flow, set it
+`REQUIRED`, raise it to the top — produces this, after the correct code is accepted:
+
+```
+WARN [org.keycloak.authentication.DefaultAuthenticationFlow] REQUIRED and ALTERNATIVE
+elements at same level! Those alternative executions will be ignored:
+[auth-cookie, identity-provider-redirector, null, null]
+```
+
+HTTP 400, "Invalid username or password.", and no password form was ever shown. The top level
+of the `browser` flow is all `ALTERNATIVE` — `Cookie`, `Identity Provider Redirector`,
+`Organization`, `forms` — and one `REQUIRED` beside them deletes the entire list, including
+the subflow that collects the password.
+[Build a custom Keycloak authentication flow](/tutorials/authentication/custom-flows/)
+covers the requirement model this falls out of.
+
+**Put the execution inside the `forms` subflow instead**, above `Username Password Form`:
+
+```
+browser-access-code
+├── Cookie                         ALTERNATIVE
+├── Kerberos                       DISABLED
+├── Identity Provider Redirector   ALTERNATIVE
+├── Organization                   ALTERNATIVE
+└── forms                          ALTERNATIVE
+    ├── Access Code                REQUIRED    <- here
+    ├── Username Password Form     REQUIRED
+    └── Browser - Conditional 2FA  CONDITIONAL
+```
+
+Two `REQUIRED` siblings inside an `ALTERNATIVE` subflow is a legal shape: both run, in order,
+and the alternatives at the level above are untouched.
+
+The consequence to be deliberate about: **`Cookie` still sits above `forms`, so an existing
+SSO session skips the gate.** Verified — a second authorization request with the session
+cookie returned a code immediately, no form. That is usually what you want (the session
+already passed the gate once) and is occasionally a finding. If you need the gate on every
+re-authentication, your flow has to be built the other way round: a `REQUIRED` gate and a
+`REQUIRED` subflow at the top level, with `Cookie` and `forms` moved inside the subflow as
+the alternatives.
+
+## Bind it, in one script
+
+Every id here is generated, so look them up rather than pasting ours.
+
+```bash title="setup.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+KC="docker exec kc /opt/keycloak/bin/kcadm.sh"
+R=demo
+
+$KC config credentials --server http://localhost:8080 --realm master \
+  --user admin --password admin
+
+$KC create realms -s realm=$R -s enabled=true
+$KC create users -r $R -s username=alice -s enabled=true -s email=alice@example.com \
+  -s emailVerified=true -s firstName=Alice -s lastName=Example
+$KC set-password -r $R --username alice --new-password s3cret
+$KC create clients -r $R -s clientId=demo-app -s publicClient=true \
+  -s 'redirectUris=["http://localhost:9090/*"]' -s standardFlowEnabled=true
+$KC update events/config -r $R -s eventsEnabled=true -s 'eventsListeners=["jboss-logging"]'
+
+# 1. copy the built-in flow. Never edit a built-in flow in place.
+$KC create authentication/flows/browser/copy -r $R -s newName=browser-access-code
+
+# 2. add the execution to the "forms" subflow -- note the %20 in the alias
+$KC create "authentication/flows/browser-access-code%20forms/executions/execution" \
+  -r $R -s provider=access-code
+
+EXEC=$($KC get authentication/flows/browser-access-code/executions -r $R \
+  | jq -r '.[] | select(.providerId=="access-code") | .id')
+
+# 3. make it REQUIRED. -n is not optional here.
+$KC update authentication/flows/browser-access-code/executions -r $R -n \
+  -b "{\"id\":\"$EXEC\",\"requirement\":\"REQUIRED\"}"
+
+# 4. configure this execution
+$KC create authentication/executions/$EXEC/config -r $R \
+  -s alias=beta-gate \
+  -s 'config.code=open-sesame' \
+  -s 'config.maxAttempts=3' \
+  -s 'config.hint=Ask the project channel for the code.'
+
+# 5. bind the flow to the realm's browser login
+$KC update realms/$R -s browserFlow=browser-access-code
+
+$KC get authentication/flows/browser-access-code/executions -r $R \
+  | jq -c '.[] | {index, level, displayName, requirement}'
+```
+
+Three things in that script will bite you if you change them.
+
+**A new execution arrives `DISABLED` and last.** Step 2 prints
+`Created new execution with id …` and the step does nothing at all until step 3:
+
+```json
+{"requirement":"DISABLED","priority":21}
+```
+
+**`-n` is required on step 3, and it also moves the execution.** Without `-n`, `kcadm` reads
+the current value first to merge into, that endpoint answers with a JSON array, and you get:
+
+```
+HTTP request error: Cannot deserialize value of type `ObjectNode` from Array value
+```
+
+With `-n` the body is sent as-is — and because it carries no `priority`, Keycloak stores `0`:
+
+```json
+{"requirement":"REQUIRED","priority":0}
+```
+
+Priority 0 is the top of the subflow, which is exactly where this gate belongs. That is luck,
+not design: for any execution that needs to sit somewhere else, set the requirement first and
+then order it with `authentication/executions/$EXEC/raise-priority`, and re-read the tree
+afterwards.
+
+**Configuration attaches to the execution, not the provider.** `authentication/executions/$EXEC/config`
+means two copies of the same authenticator in different flows hold different codes. It also
+means a flow copied *after* you set the config does not carry it.
+
+## Prove it works
+
+```bash
+AUTH="http://localhost:8080/realms/demo/protocol/openid-connect/auth\
+?client_id=demo-app&response_type=code&scope=openid\
+&redirect_uri=http%3A%2F%2Flocalhost%3A9090%2Fcb&state=xyz"
+
+curl -s -c jar.txt -o p1.html -w '%{http_code}\n' "$AUTH"
+grep -oE 'id="kc-page-title">[^<]*' p1.html
+```
+
+```
+200
+id="kc-page-title">    Access code required
+```
+
+The gate renders before anything else. Post the form back to the action URL it carries, then
+the credentials to the next one:
+
+```
+GET  /auth    -> 200  Access code required
+POST code     -> 200  (username and password form)
+POST creds    -> 302  Location: http://localhost:9090/cb?state=xyz&session_state=D-7VrX...&code=...
+```
+
+A wrong code, three times, with `maxAttempts=3`:
+
+```
+bad1 -> 200  Access code required      (with "That access code is not valid.")
+bad2 -> 200  Access code required
+bad3 -> 403  We are sorry... "Too many incorrect access codes. Start again."
+```
+
+```
+INFO  [io.example.keycloak.auth.AccessCodeAuthenticator] access-code rejected: attempt 1 of 3
+INFO  [io.example.keycloak.auth.AccessCodeAuthenticator] access-code rejected: attempt 2 of 3
+INFO  [io.example.keycloak.auth.AccessCodeAuthenticator] access-code rejected: attempt 3 of 3
+WARN  [org.keycloak.events] type="LOGIN_ERROR", realmName="demo", clientId="demo-app",
+      userId="null", error="access_denied", auth_method="openid-connect"
+```
+
+And with the configuration deleted, the fail-closed path:
+
+```
+ERROR [io.example.keycloak.auth.AccessCodeAuthenticator] access-code execution 25c72b5a... has no code configured; denying
+WARN  [org.keycloak.events] type="LOGIN_ERROR", realmName="demo", userId="null", error="invalid_config"
+```
+
+Note what the browser got in that last case: HTTP 400 and **"Invalid username or password."**
+— the same page as the `attempted()` bug at the top of this article, and the same page a real
+wrong password produces. The user-visible output of a misconfigured authenticator is
+indistinguishable from a typo. `error="invalid_config"` in the event log is the entire
+difference, which is the argument for putting an `Errors` constant on every failure path you
+write.
+
+## Brute force will not help you here
+
+Keycloak's brute-force detector is keyed on a **user**, and this authenticator runs before
+there is one. We turned brute force on with `failureFactor=3`, submitted six wrong codes, and
+asked attack detection about alice:
+
+```bash
+kcadm.sh update realms/demo -s bruteForceProtected=true -s failureFactor=3
+# ... six wrong codes ...
+kcadm.sh get attack-detection/brute-force/users/<alice-id> -r demo
+```
+
+```json
+{
+  "numFailures" : 0,
+  "numTemporaryLockouts" : 0,
+  "disabled" : false,
+  "lastIPFailure" : "n/a"
+}
+```
+
+Zero. `failureChallenge()` calls `AuthenticationProcessor.logFailure()`, which looks up a user
+to attribute the failure to and does nothing when there is not one. That is why this
+authenticator counts its own attempts in an auth note — and why that counter is weak, since
+restarting the login starts a new authentication session with a fresh count. For a shared
+beta code that is acceptable. For anything guarding a real account it is not.
+
+When your authenticator *does* have a user, two rules apply that are easy to miss:
+
+**Check the lockout yourself.** The detector does not short-circuit your execution:
+
+```java
+String error = AuthenticatorUtils.getDisabledByBruteForceEventError(context, user);
+if (error != null) { /* show a generic failure, do not reveal the lockout */ }
+```
+
+**`getReferenceCategory()` has to be a category brute force accepts, or failures are
+discarded.** From `DefaultBruteForceProtector` in 26.8.2:
+
+```java
+public static final Set<String> ALLOWED_AUTHENTICATION_CATEGORIES = Set.of(
+        PasswordCredentialModel.TYPE,
+        OTPCredentialModel.TYPE,
+        RecoveryAuthnCodesCredentialModel.TYPE
+);
+...
+if (authenticationCategories != null
+        && Collections.disjoint(ALLOWED_AUTHENTICATION_CATEGORIES, authenticationCategories)) {
+    logger.debugf("'%s' authentication category not allowed for brute force", authenticationCategories);
+    return;
+}
+```
+
+So a second-factor authenticator must return `OTPCredentialModel.TYPE` (`"otp"`) from
+`getReferenceCategory()`, not a name of its own — return `"my-authenticator"` and every
+failed attempt is dropped at `DEBUG`, with brute-force protection appearing to be switched on
+and counting nothing. Returning `null`, as this gate does, is the other safe answer: the
+category set is then `null` and the check is skipped. Phase Two's email-OTP authenticator
+carries [exactly this comment](https://github.com/p2-inc/keycloak-magic-link/blob/main/src/main/java/io/phasetwo/keycloak/magic/auth/EmailOtpAuthenticatorFactory.java)
+on its `getReferenceCategory()` for the same reason.
+
+## When it goes wrong
+
+| Symptom | Cause |
+|---|---|
+| No `KC-SERVICES0047` line, provider absent everywhere | `META-INF/services` missing, misnamed, or naming a class not in the jar |
+| "Invalid username or password." on a GET, no form shown | A `REQUIRED` execution returned `attempted()` or `failure()`, or a `REQUIRED` sits beside `ALTERNATIVE`s |
+| HTTP 500 and `FreeMarkerException: Failed to process template` | Template name typo in `createForm()`, or the file is not under `theme-resources/templates/`. Resolved per request, so the server starts clean |
+| "Page expired" on submit | The POST carried no `execution` — a hand-built `LoginFormsProvider` instead of `context.form()` |
+| Error message never appears | The `FormMessage` field name does not match the input's `name` |
+| Heading renders as `accessCodeTitle` | The key is not in `theme-resources/messages/` |
+| Step works in one realm, silently absent in another | Flow bound in one realm only, or the copy was made before the config was attached |
+
+## When not to write an authenticator
+
+The gate in this article has a real weakness and it is worth naming: one shared code, held in
+realm configuration, defeated by one person pasting it into a chat. It raises the cost of
+casual access to a private environment and nothing more. Do not reach for it as a second
+factor.
+
+Before writing any authenticator, check whether the behaviour already exists:
+
+| You want to | Try first |
+|---|---|
+| Step up to MFA for some users | A `CONDITIONAL` subflow — [no code at all](/tutorials/authentication/custom-flows/) |
+| Require a second factor for everyone | [TOTP](/tutorials/authentication/totp-mfa/) or [passkeys](/tutorials/authentication/passkeys-webauthn/) |
+| Log in with an emailed link or code | [Magic links](/docs/authentication/magic-links/), which already exist |
+| Make a user do something once, after login | A required action, not an authenticator |
+| Stop automated login attempts | Realm brute force and [reCAPTCHA](/docs/security/recaptcha/) |
+| React to a login after the fact | An [event listener](/tutorials/extending/event-listener/) |
+
+Write one when a step genuinely has to run *during* authentication and decide whether it
+continues. Then keep it thin: the decision belongs in a plain class you can unit test, and
+the authenticator should be the part that reads the form and calls `success()` or
+`failureChallenge()`.
+
+## Next steps
+
+- [Your first Keycloak SPI: build, package, deploy](/tutorials/extending/first-spi/) — the
+  packaging, the rebuild, and the stale-jar failure this page assumes you have met.
+- [Build a custom Keycloak authentication flow](/tutorials/authentication/custom-flows/) —
+  the requirement model, and how much you get without a jar.
+- [Keycloak Event Listener SPI: ship events off-box](/tutorials/extending/event-listener/) —
+  the other end of a login, and the delivery problem it hands you.
+- [Build a custom Keycloak login theme](/tutorials/customization/login-theme/) — restyling
+  the form this authenticator renders.
+- [Understanding Keycloak authentication flows](/docs/authentication/understanding-flows/) —
+  the model your execution is being inserted into.
+- [Keycloak magic links](/docs/authentication/magic-links/) — a production authenticator that
+  does all of the above, with the code to read.
+- More [Keycloak tutorials](/tutorials/).
+- Official reference:
+  [Authentication SPI](https://www.keycloak.org/docs/latest/server_development/index.html#_auth_spi)
+  and [themes and theme resources](https://www.keycloak.org/docs/latest/server_development/index.html#_themes).
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />
