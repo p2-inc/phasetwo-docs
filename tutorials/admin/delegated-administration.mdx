@@ -1,0 +1,485 @@
+---
+id: delegated-administration
+title: "Keycloak Tenant Admins: Let a Customer Manage Users"
+description: Hand a B2B customer admin rights over their own realm or their own organization in Keycloak, and prove they cannot reach another tenant. Measured on 26.8.2.
+keywords:
+  - keycloak tenant admin
+  - keycloak customer admin
+  - keycloak realm-management roles
+  - keycloak realm-admin role
+  - keycloak organization admin
+  - keycloak delegate admin to customer
+difficulty: advanced
+time: 45 minutes
+prerequisites:
+  - Docker
+  - A Keycloak admin login
+  - Comfort with `kcadm.sh` and `curl`
+keycloak_version: "26.8.2"
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak Tenant Admins: Let a Customer Manage Users
+
+A B2B customer asks to manage their own users. Keycloak gives you two shapes for that, and
+which one you have is already decided by how you drew the tenant boundary:
+
+- **The customer has their own realm.** Create their admin _inside that realm_ and assign
+  client roles from the realm's built-in `realm-management` client. The boundary is the realm,
+  and Keycloak enforces it for free.
+- **The customer is an organization in a realm you share.** There is no organization-admin
+  role. You build one out of fine-grained admin permissions, and the boundary is only as good
+  as the permissions you wrote.
+
+Both work. The parts that surprise people are the same in both: **what you hand over is
+larger than it looks, and what the customer can hand _onward_ is the part nobody tests.** This
+page builds both, hands the keys over, and then attacks each one from the customer's side.
+
+:::info Tested against
+
+Keycloak **26.8.2** (`quay.io/keycloak/keycloak:26.8.2 start-dev`, H2 dev database, single
+container, 2 vCPU / 8 GB host). Every status code, JSON body and byte count below is copied
+from a run on **2026-12-14**. The official references are
+[Managing access to realm resources](https://www.keycloak.org/docs/latest/server_admin/index.html#_admin_permissions)
+and [Dedicated realm admin consoles](https://www.keycloak.org/docs/latest/server_admin/index.html#_per_realm_admin_permissions)
+— they list the roles and the scopes. This page is about which ones to hand a customer, and
+what happens when the customer pushes on them.
+
+If you have not chosen a tenant boundary yet, read
+[Keycloak multi-tenancy: realms, groups, or organizations?](/tutorials/authorization/multi-tenancy/)
+first — that decision comes before this one. For how the permission engine itself works, see
+[fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/); this page
+assumes it and concentrates on the tenant case.
+
+:::
+
+```bash
+docker run -d --name kc --memory 1536m -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.2 start-dev
+```
+
+Everything using `kcadm.sh` below runs inside the container
+(`docker exec -it kc bash`, then `K=/opt/keycloak/bin/kcadm.sh` and
+`$K config credentials --server http://localhost:8080 --realm master --user admin --password admin`).
+Everything using `curl` runs on the host. If `kcadm.sh` is new to you, the
+[admin CLI tutorial](/tutorials/getting-started/admin-cli/) covers it.
+
+## Part 1 — the customer has their own realm
+
+### Where they log in, and where they must not
+
+Each realm has its own Admin Console at **`/admin/{realm}/console/`**. That is the customer's
+URL. It is served for any realm that exists — `curl -o /dev/null -w '%{http_code}'
+http://localhost:8080/admin/northwind/console/` returns `200` — and what the person sees
+inside it is decided entirely by their role mappings.
+
+The trap is the other way of doing this. Every realm is also represented by a client in
+`master` called `<realm>-realm`, carrying the same role names. Those work:
+
+```bash
+$K add-roles -r master --uusername vendorsupport --cclientid northwind-realm \
+  --rolename view-realm --rolename view-users --rolename query-realms
+```
+
+```
+GET /admin/realms               200  ["northwind"]
+GET /admin/realms/saas/users    403
+GET /admin/realms/northwind/users
+                                200  [dana, emp1, emp2, …]
+```
+
+Properly scoped — one realm visible, everything else refused. **But the account lives in
+`master`**, the realm that can administer every other tenant on the server. Use that shape for
+_your_ staff, where a single scoped account beating a global one is the point. Never use it
+for a customer: you have put their credential, their password policy and their MFA posture
+inside your control-plane realm, and a mistake there is a mistake across all tenants.
+
+### `realm-admin` is twenty-one roles
+
+The in-realm way is the `realm-management` client, which every realm has. It defines 22 roles,
+and `realm-admin` is a composite of the other 21:
+
+```bash
+$K get clients -r northwind -q clientId=realm-management --fields id
+$K get "clients/$RM/roles/realm-admin/composites" -r northwind --fields name
+```
+
+```
+create-client, impersonation, manage-authorization, manage-clients, manage-events,
+manage-identity-providers, manage-organizations, manage-realm, manage-users,
+query-clients, query-groups, query-organizations, query-realms, query-users,
+view-authorization, view-clients, view-events, view-identity-providers,
+view-organizations, view-realm, view-users
+```
+
+Granting `realm-admin` is a reasonable decision — it is the documented "this realm is yours"
+switch, and if the realm genuinely belongs to the customer it is the right answer. Just grant
+it knowing it contains these four:
+
+| Role in the composite       | What the customer can then do                                                                |
+| --------------------------- | -------------------------------------------------------------------------------------------- |
+| `manage-realm`              | Change token and session lifespans, the login theme, password policy, and delete the realm   |
+| `manage-identity-providers` | Add an IdP they control. With **Trust Email** on, that is a path to any account in the realm |
+| `impersonation`             | Log in as any user in the realm, including yours if you have an account there                |
+| `manage-clients`            | Change redirect URIs on the client your application uses                                     |
+
+None of those is a bug. They are what "administer the realm" means. The question is only
+whether your contract says the customer owns the realm or rents it.
+
+### The subset to hand over instead
+
+If you want the customer to run their people and nothing else, grant roles individually.
+In the console this is **Users → _user_ → Role mapping → Assign role → Filter by clients**:
+
+```bash
+$K add-roles -r northwind --uusername dana --cclientid realm-management \
+  --rolename manage-users
+```
+
+A working map of what to hand over and what to keep:
+
+| Role                                        | Give it to a customer admin?                                                                   |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `manage-users`                              | **Yes.** View, create, edit, reset passwords, group membership. The core of the ask            |
+| `view-users`                                | Yes, for a read-only or auditor account. It is composite over `query-users` and `query-groups` |
+| `query-*`                                   | Yes — and you barely have a choice, see below. They open console sections, they grant no data  |
+| `view-realm`, `view-clients`, `view-events` | Case by case. Read-only, but `view-events` is the whole realm's login history                  |
+| `manage-clients`, `create-client`           | Only if the customer registers their own applications                                          |
+| `manage-realm`                              | **No.** Realm-wide settings, and it is how a tenant breaks their own login                     |
+| `manage-identity-providers`                 | Only with a human reviewing the IdP. See the Trust Email path above                            |
+| `impersonation`                             | **No**, unless you have an audit story for it                                                  |
+| `manage-authorization`                      | **No.** This is the permission model itself                                                    |
+
+Note `manage-users` alone is enough to reach the user endpoints — `GET /admin/realms/northwind/users`
+returned `200` for an admin holding nothing else. You do not need to add `view-users` on top.
+
+### Can they promote themselves?
+
+This is the question to test, because a customer admin who can mint another customer admin has
+made your role design decorative. Give `dana` only `manage-users` and have her try, using a
+token from `admin-cli`:
+
+```bash
+RJ=$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "http://localhost:8080/admin/realms/northwind/clients/$RM/roles/realm-admin")
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  -H "Authorization: Bearer $DANA" -H 'Content-Type: application/json' -d "[$RJ]" \
+  "http://localhost:8080/admin/realms/northwind/users/$EMP1/role-mappings/clients/$RM"
+```
+
+Measured, one role per row, same token:
+
+| Role dana tries to grant to another user | Result |
+| ---------------------------------------- | ------ |
+| `realm-admin`                            | `403`  |
+| `manage-realm`                           | `403`  |
+| `manage-clients`                         | `403`  |
+| `impersonation`                          | `403`  |
+| `view-users`                             | `204`  |
+| `query-clients`                          | `204`  |
+| `support` (an ordinary realm role)       | `204`  |
+
+So the boundary holds where it matters. Two details are worth having in your head.
+
+**`view-users` goes through because she holds `manage-users`,** which the server treats as
+covering it. The rule Keycloak applies is "you may grant an admin role if you hold an
+equivalent privilege", not "if you hold that exact role".
+
+**All five `query-*` roles go through unconditionally.** `query-users`, `query-groups`,
+`query-clients`, `query-realms` and `query-organizations` are returned as grantable to any
+admin who can map roles at all, whether or not they hold them — that is explicit in
+`RolePermissions.hasAdminPrivilege` in the 26.8.2 source. It is not an escalation, because a
+`query-*` role on its own grants no data: the section appears in the console and is empty. It
+does mean a customer admin can hand a colleague a console that looks broken, and you will get
+the ticket.
+
+Do not reason about this table from memory. **Ask the server which roles a given admin may
+grant**, and it answers exactly:
+
+```bash
+curl -s -H "Authorization: Bearer $DANA" \
+  "…/users/$EMP1/role-mappings/clients/$RM/available" | jq -r '.[].name'
+```
+
+For `dana`: `manage-users`, `view-users`, and the five `query-*`. For an admin holding only
+`view-users`, the same call returns `200 []` — a read-only admin can grant nothing. For an
+admin holding only `manage-clients`, the call is a `403`, because without a `query-users` or
+`manage-users` role the user endpoints are closed to them entirely.
+
+### What realm-per-customer costs _your_ staff
+
+Realms are cheap for the customer and not free for you, and the bill arrives somewhere
+unexpected: the `admin` role in `master` is a composite that includes every admin role of every
+realm on the server. With full (non-lightweight) access tokens, all of it lands in the token.
+
+Measured on one server, growing the realm count and re-reading the superuser's token from a
+client with `fullScopeAllowed` and lightweight tokens off:
+
+| Realms | Role mappings in the token | Access token |
+| ------ | -------------------------- | ------------ |
+| 3      | 66                         | 2,855 bytes  |
+| 10     | 213                        | 6,663 bytes  |
+| 25     | 528                        | 14,863 bytes |
+| 50     | 1,053                      | 28,530 bytes |
+| 100    | 2,103                      | 55,863 bytes |
+
+About **21 role mappings and 530 bytes per realm**, linear, with no knee. A 56 KB bearer token
+at 100 tenants is past the default header limit of most proxies, and it fails as a
+[431 or a truncated header](/blog/keycloak-431-token-too-large/) rather than as anything that
+names realms as the cause.
+
+Two fixes, both measured on the same server at 100 realms:
+
+| Staff account                                             | Access token |
+| --------------------------------------------------------- | ------------ |
+| Superuser, full token                                     | 55,863 bytes |
+| Superuser via `admin-cli` (**lightweight** token)         | 834 bytes    |
+| Scoped account: three roles on one `<realm>-realm` client | 1,425 bytes  |
+
+`security-admin-console` and `admin-cli` already use lightweight access tokens, so the console
+and the CLI are fine by default and this bites your own tooling, where someone set
+`fullScopeAllowed` once. The second row is the better habit anyway: a support engineer with
+`view-users` on the three realms they are on call for is both smaller and safer than a
+superuser.
+
+## Part 2 — the customer is an organization in a shared realm
+
+Enable both switches on the realm. In the console: **Realm settings → Organizations**, and
+**Realm settings → Admin permissions**.
+
+```bash
+$K create realms -s realm=saas -s enabled=true \
+  -s organizationsEnabled=true -s adminPermissionsEnabled=true
+```
+
+There is no built-in "organization administrator". What there is, is an `Organizations`
+resource type in fine-grained admin permissions, with exactly two scopes on 26.8.2:
+
+```
+Organizations: view, manage
+```
+
+That is the whole surface. No `create`, no `delete`, no member scopes. Which produces the
+first two facts you need:
+
+- **Creating an organization needs `manage` at the resource-type level** — on _all_
+  organizations. A delegated admin scoped to one organization gets `403` from
+  `POST /organizations`, which is correct: tenant creation is your signup flow, not theirs.
+- **`manage` includes delete.** There is no separate scope, so you cannot grant "may rename,
+  may not destroy". Measured: a delegated admin with `manage` on her own organization sent
+  `DELETE /admin/realms/saas/organizations/{id}` and got `204`, and the organization was gone.
+  She can also `PUT` it to `enabled: false`, which locks her own users out. If you cannot live
+  with that, grant `view` only and make edits through your own application with a service
+  account.
+
+### Scope one admin to one organization
+
+A user policy naming the customer's admin, and a permission on their organization only:
+
+```bash
+# policy: who
+curl -s -X POST "$B/policy/user" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"olivia-policy","logic":"POSITIVE","users":["'"$OLIVIA"'"]}'
+
+# permission: what, on which organization
+curl -s -X POST "$B/permission/scope" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"northwind-org-admin","resourceType":"Organizations",
+       "scopes":["view","manage"],"resources":["'"$NORTHWIND"'"],
+       "policies":["olivia-policy"]}'
+```
+
+`$B` is `/admin/realms/saas/clients/{admin-permissions-uuid}/authz/resource-server`. Add the
+`query-organizations` role so the console section exists, and the tenant boundary is already
+real:
+
+```
+GET /organizations                200  ["northwind"]       ← only hers
+GET /organizations/{northwind}    200
+GET /organizations/{contoso}      403
+POST /organizations               403
+PUT  /organizations/{northwind}   204
+```
+
+### The members wall
+
+Now the thing the customer actually wanted. Add `query-users` as well and ask for the members
+of her own organization, which has three:
+
+```
+GET /organizations/{northwind}/members        200  []
+GET /organizations/{northwind}/members/count  200  3
+```
+
+Three members, and she can see none of them. **Organization permissions govern the
+organization; they say nothing about the users in it.** The member list is filtered by `Users`
+permissions like any other user query, and she has none — so it comes back empty, while the
+count, which is not filtered the same way, cheerfully reports three. In the console that
+renders as a Members tab claiming members exist above a blank table. Read the list, not the
+count. (On one realm we also saw the count return `0` with two members present, for the server
+administrator as well, so treat that number as advisory in both directions.)
+
+Granting `Users` `view`/`manage` with no `resources` would fix the table and show her every
+user in the realm, including other tenants' — the exact thing you are trying to prevent. The
+fix has to scope users to the organization.
+
+### Two ways to scope users to an organization, one of which works
+
+**The tempting one.** Organization membership is stored in a hidden group, and 26.8's
+organization groups will tell you its id: create a group in the organization, read `parentId`,
+delete the group.
+
+```bash
+curl -s -X POST "$H/admin/realms/saas/organizations/$NW/groups" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"probe"}'
+# → {"id":"5095fcf7…","name":"probe","path":"/probe","parentId":"b6992f24…"}
+```
+
+Point a `Groups` permission at that `parentId` — scopes `view`, `view-members`,
+`manage-members`, `manage-membership` — and the member list comes right, correctly filtered,
+automatically, with nothing to keep in sync. Then it stops. Measured on a second organization
+with two members, both of them visible to nobody else:
+
+| As that organization's delegated admin         |                                                  |
+| ---------------------------------------------- | ------------------------------------------------ |
+| `GET /organizations/{org}/members`             | `200` — its two members, and no others           |
+| `GET /users`                                   | `200` — the same two; the other tenant is absent |
+| `PUT /users/{member}`                          | `403`                                            |
+| `DELETE /organizations/{org}/members/{member}` | `403`                                            |
+
+Queries work and writes do not, because the two take different paths. The list is produced by
+partial evaluation, which decorates the SQL query with the group id and is satisfied. A write
+re-checks the target user's group memberships, and organization membership does not appear
+there — `GET /admin/realms/saas/users/{id}/groups` returns `[]` for an organization member.
+The group is fenced off from the Groups API as well: `GET /admin/realms/saas/groups/{internal}`
+answers `400 Cannot manage organization related group via non Organization API`, and it never
+appears in `GET /groups`. Keycloak is not offering you this id; you went and got it. Read it
+as "half of this works", not as a feature.
+
+**The one that works.** Keep an ordinary realm group per organization, put the members in it,
+and write the permission against that:
+
+```bash
+$K create groups -r saas -s name=org-northwind
+$K update users/$USER_ID/groups/$GROUP_ID -r saas \
+  -s realm=saas -s userId=$USER_ID -s groupId=$GROUP_ID -n
+```
+
+```bash
+curl -s -X POST "$B/permission/scope" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"northwind-members","resourceType":"Groups",
+       "scopes":["view","view-members","manage-members","manage-membership"],
+       "resources":["'"$GROUP_ID"'"],"policies":["olivia-policy"]}'
+```
+
+With `query-organizations`, `query-users` and `query-groups` for the console sections, the
+customer admin now has what she asked for:
+
+| Operation                                        | Result |                                                  |
+| ------------------------------------------------ | ------ | ------------------------------------------------ |
+| `GET /organizations/{nw}/members`                | `200`  | her three, and only hers                         |
+| `GET /users`                                     | `200`  | the same three — `contoso` is absent, not hidden |
+| `GET /users/{nw1}`                               | `200`  |                                                  |
+| `PUT /users/{nw1}`                               | `204`  | edit a member                                    |
+| `PUT /users/{nw1}/reset-password`                | `204`  | the most common support ask                      |
+| `DELETE /organizations/{nw}/members/{nw1}`       | `204`  | remove someone who left                          |
+| `POST /organizations/{nw}/members` (an outsider) | `403`  | cannot pull a stranger in                        |
+| `POST /users`                                    | `403`  | cannot create users from nothing                 |
+
+The last two are the design, not a gap. A tenant admin who could add an arbitrary realm user
+to their organization could add _your_ users to it. The supported way in is an invitation,
+and org `manage` already authorizes it:
+
+```
+POST /organizations/{contoso}/members/invite-user   403   ← from an admin of another org
+POST /organizations/{northwind}/members/invite-user 500   ← "Failed to send invite email"
+```
+
+That `500` is the authorization check passing and SMTP not being configured on a `start-dev`
+container. Configure [SMTP](/tutorials/authentication/smtp/) and the invited person either
+confirms joining or self-registers, and lands in the organization — without your tenant admin
+ever touching a user who is not already theirs.
+
+The cost of this shape is the one line of bookkeeping: **the realm group has to track
+organization membership.** You control joins, because the invitation and your signup flow are
+both yours, so put the group write next to the membership write. A
+[workflow triggered on user events](/tutorials/workflows/user-onboarding/) will do it inside
+Keycloak if you would rather not carry it in application code.
+
+### They cannot appoint a second admin
+
+The customer will ask. The answer on 26.8.2 is no, and that is enforced rather than
+conventional — a delegated realm administrator cannot assign administrative roles to another
+administrator, and cannot reach the permission model at all:
+
+```
+GET  …/authz/resource-server/permission/scope    403   ← cannot read it
+PUT  /admin/realms/saas  {adminPermissionsEnabled:false}
+                                                 403   ← cannot switch it off
+```
+
+So appointing tenant admin number two is an operation in _your_ product: your application
+calls the Admin API with a service account and adds the policy. Plan for that before the first
+customer asks, because the alternative is a support ticket per promotion forever.
+
+## When it goes wrong
+
+- **`403` on a list endpoint.** The `query-*` role is missing. Permissions never grant
+  endpoint access, only content — the full split is in
+  [fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/) and the
+  admin-API cases in [Keycloak 403 Forbidden](/blog/keycloak-403-forbidden/).
+- **`200 []` where the customer expects their people.** The endpoint is open and no permission
+  grants a view scope over those users. For an organization, this is the members wall above.
+- **A permission you wrote has no effect at all.** The admin also holds a legacy admin role.
+  Any `realm-management` role — `view-users`, `manage-users`, `realm-admin` — **bypasses
+  permission evaluation entirely** for that user. Mixing Part 1 and Part 2 on the same account
+  silently gives you Part 1.
+- **The customer can see users from another tenant.** A `Users` permission with no `resources`
+  key applies to every user in the realm. In a permission list, the scoped and unscoped
+  versions look identical, so say which it is in the name.
+- **An LDAP-backed customer sees nobody.** Fine-grained permissions do not enforce over
+  federated resources, and users from an LDAP provider with import disabled are absent from
+  filtered searches. Enable import, or use `view-users`, which skips evaluation.
+- **`Users: delegate` and `Groups: delegate-members` look like the answer and are not.** Those
+  scopes govern the `user-delegation` client scope — acting on behalf of another user — not
+  delegated administration.
+
+## When not to do this
+
+If the customer should administer _all_ of their realm, grant `realm-admin` and stop. A
+permission model exists to draw a line inside a realm; if the realm already is the line, every
+permission you add is cost with no boundary bought.
+
+And if the only thing the customer wants is to reset their own people's passwords and remove
+leavers, consider not giving them the Admin Console at all. Those are two API calls behind
+your own UI, with a service account, your audit log, and no second admin surface to reason
+about. Handing over the console is the right answer when the customer's needs will keep
+growing. It is the expensive answer when they will not.
+
+## Next steps
+
+- [Keycloak multi-tenancy: realms, groups, or organizations?](/tutorials/authorization/multi-tenancy/)
+  — the boundary decision this page assumes you have already made.
+- [Keycloak fine-grained admin permissions V2](/tutorials/admin/fine-grained-permissions-v2/)
+  — resource types, scopes, policies, and what enforcement costs.
+- [Use `kcadm.sh`, the Keycloak admin CLI](/tutorials/getting-started/admin-cli/) — every
+  command here, scripted.
+- [Automate user onboarding with a workflow](/tutorials/workflows/user-onboarding/) — where
+  the organization-to-group bookkeeping can live.
+- [Keycloak HTTP 431: request header fields too large](/blog/keycloak-431-token-too-large/) —
+  what the 56 KB superuser token looks like from the proxy's side.
+- [Identity and access management with Keycloak](/docs/keycloak/iam/) — where delegated
+  administration sits in the wider access model.
+- More [Keycloak tutorials](/tutorials/).
+- Official reference:
+  [Managing access to realm resources](https://www.keycloak.org/docs/latest/server_admin/index.html#_admin_permissions),
+  [Dedicated realm admin consoles](https://www.keycloak.org/docs/latest/server_admin/index.html#_per_realm_admin_permissions)
+  and [Managing organizations](https://www.keycloak.org/docs/latest/server_admin/index.html#_managing_organizations).
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />
