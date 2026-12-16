@@ -231,6 +231,7 @@ On iOS, pass the APNs device token as hex with type `apns`. `PushApprovalsView` 
 - **Refresh tokens stay native.** Only the access token and ID token reach Dart. The refresh token stays in the Keychain or Keystore, the SDK refreshes natively, and there is deliberately no way to export it: third-party packages run in the same isolate and can read Dart memory, common persistence packages such as `shared_preferences` store plain text, and values end up in logs and crash reports. `Credentials.hasRefreshToken` tells you whether there is one.
 - **DPoP.** The plugin uses DPoP automatically, with a Secure Enclave or Keystore key where the device has one. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). Use `DPoPMode.hardware` if your policy requires a hardware key.
 - **Step-up.** `kc.authentication.stepUp(const LoginParameters(acrValues: '2'))` returns a flow that asks only for what the higher level needs.
+- **Requiring a level.** `LoginParameters(claims: LoginParameters.essentialAcrClaims(['2']))` sends an essential `acr` in the OIDC `claims` parameter. A login that cannot reach the level then fails with `unmet_authentication_requirements` instead of signing in at a lower level, and the flow ends; start again without it, or let the user set up a stronger method first.
 - **Logout.** `kc.credentialsManager.logout()` revokes the refresh token, which ends the session on the server, and clears local credentials.
 
 ## Full guide

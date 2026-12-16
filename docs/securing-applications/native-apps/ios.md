@@ -200,6 +200,7 @@ let pending = try await push.pendingApprovals()
 - **Storage.** Credentials live in the Keychain, scoped to the issuer and client. To require Face ID or Touch ID to read them, give the credentials their own `KeychainStore` with access control through `Options.credentialsStore`.
 - **DPoP.** The SDK uses DPoP automatically, with a Secure Enclave key when the device has one. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). Set `options.dpop = .secureEnclave` if your policy requires a hardware key.
 - **Step-up.** `kc.authentication().stepUp(acrValues: "2")` returns a flow that asks only for what the higher level needs. Drive it like a login and store the new credentials.
+- **Requiring a level.** `LoginParameters(claims: try LoginParameters.essentialAcrClaims(["2"]))` sends an essential `acr` in the OIDC `claims` parameter. A login that cannot reach the level then fails with `unmet_authentication_requirements` instead of signing in at a lower level, and the flow ends; start again without it, or let the user set up a stronger method first.
 - **Logout.** `kc.credentialsManager().logout()` revokes the refresh token, which ends the session on the server, and clears local credentials, even when offline.
 
 ## Full guide

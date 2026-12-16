@@ -331,6 +331,8 @@ const response = await kc.fetch("https://api.example.com/transfers", { method: "
 
 To ask for a step-up yourself, `<StepUp acrValues="2" />` asks only for what the requested level still needs, and `<StepUp maxAge={0} />` asks for every factor again ("Confirm it's you"). `<RequiredAction alias="UPDATE_PASSWORD" />` runs a required action for the signed-in user, such as a "Change password" button, and reports whether it succeeded, was cancelled or failed.
 
+To require a level rather than ask for it, pass an essential `acr` in the OIDC `claims` parameter: `<SignIn parameters={{ claims: essentialAcrClaims(["2"]) }} />`. A login that cannot reach the level then fails with `unmet_authentication_requirements` instead of signing in at a lower level, and `onResult` reports it as a failure with that error code.
+
 ## Passkeys
 
 A `passkey` challenge shows "Continue with a passkey". When the flow offers a discoverable passkey next to the username, the username field also lists passkeys in the browser's autofill. To add a passkey after sign-in, from a settings screen:

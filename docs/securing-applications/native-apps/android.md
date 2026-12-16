@@ -253,6 +253,7 @@ val pending = push.pendingApprovals()
 - **Storage.** `KeystoreSecureStore` seals credentials with a Keystore key and keeps them out of backups. To require user authentication for the tokens, pass your own `SecureStore` as `credentialsStore`.
 - **DPoP.** With `hardwareKeys` set, the SDK uses DPoP automatically with a Keystore key, in StrongBox when the device has one, and a software key otherwise. Tokens are bound once Keycloak's DPoP feature is on; your APIs must then accept `Authorization: DPoP` (see [Server setup](./server-setup.md#dpop)). Use `DPoPMode.HARDWARE` if your policy requires a hardware key.
 - **Step-up.** `kc.authentication().stepUp(acrValues = "2")` returns a flow that asks only for what the higher level needs. Drive it like a login, or pass it to `NativeLoginScreen`, and store the new credentials.
+- **Requiring a level.** `LoginParameters(claims = LoginParameters.essentialAcrClaims(listOf("2")))` sends an essential `acr` in the OIDC `claims` parameter. A login that cannot reach the level then fails with `unmet_authentication_requirements` instead of signing in at a lower level, and the flow ends; start again without it, or let the user set up a stronger method first.
 - **Logout.** `kc.credentialsManager().logout()` revokes the refresh token, which ends the session on the server, and clears local credentials, even when offline.
 
 ## Full guide
