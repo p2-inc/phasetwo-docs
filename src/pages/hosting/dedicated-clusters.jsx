@@ -1,17 +1,16 @@
-import React from "react";
+import React, { useState } from "react";
 import Link from "@docusaurus/Link";
 import Layout from "@theme/Layout";
+import useDocusaurusContext from "@docusaurus/useDocusaurusContext";
 import { InlineIcon } from "@iconify/react";
 
 import Section from "../../components/Section";
 import styles from "./styles.module.css";
-import IconCheckMarkCircle from "@site/static/img/icon-check-mark-circle.svg";
 
 import CardWithIcon from "../../components/CardWithIcon";
 import CardWithImage from "../../components/CardWithImage";
 import Cta from "../../components/ctas/homepage-dual-line-cta";
-
-const PLACEHOLDER_IMG = "/img/placeholder-keycloak.svg";
+import DemoModal from "../../components/DemoModal";
 
 const HERO = {
   title: "Managed Keycloak Hosting on Dedicated Clusters",
@@ -22,6 +21,7 @@ const HERO = {
   imageSrc: "/img/hero-dedicated-clusters.svg",
   primaryCtaLabel: "Try for Free",
   primaryCtaHref: "https://dash.phasetwo.io/",
+  contactCtaLabel: "Talk to an Engineer",
   secondaryCtaLabel: "Learn more",
   secondaryCtaHref: "#built-by-experts",
 };
@@ -68,22 +68,30 @@ const WE_RUN = {
 
 const BUILT_BY_EXPERTS = {
   title: "Built by Keycloak Experts",
-  intro: "Authors of the most popular Keycloak extensions",
+  intro:
+    "Running Keycloak is the whole company. We write the extensions, we contribute upstream, and we run Keycloak in production for teams that would rather not.",
   cards: [
     {
-      title: "",
-      description: "Active community contributors",
-    },
-    {
-      title: "",
+      title: "Extension authors",
       description:
-        "Involved in some of the largest Keycloak distributions and installations",
+        "We wrote and maintain Organizations, Magic Links, Events and Webhooks, the Admin Portal and the IdP Wizard. They run on every cluster we host, and they're free to run yourself.",
+      icon: "lucide:puzzle",
     },
     {
-      title: "",
-      description: "This knowledge flows into how we run our hosting.",
+      title: "Upstream contributors",
+      description:
+        "Merged pull requests in Keycloak core, moderation on Keycloak Discourse, and talks at KeyConf and Keycloak DevDay. We see changes and regressions early, before they reach your cluster.",
+      icon: "lucide:git-pull-request",
+    },
+    {
+      title: "Production operators",
+      description:
+        "We run Keycloak for customers every day, and we're the official CockroachDB partner for clusters that have to survive losing a region. What we learn on one cluster goes into how we run all of them.",
+      icon: "lucide:server-cog",
     },
   ],
+  linkLabel: "How we work with the Keycloak community",
+  linkHref: "/support/community",
 };
 
 const ENHANCED_FEATURES = {
@@ -107,7 +115,7 @@ const ENHANCED_FEATURES = {
       title: "Tenant Isolation & Access Boundaries",
       description:
         "Keep customer organizations cleanly separated with dedicated realms, policies, and access controls built for multi-tenant SaaS.",
-      imageSrc: PLACEHOLDER_IMG,
+      imageSrc: "/img/org-specific-configuration.svg",
     },
   ],
   learnMoreLabel: "Learn More",
@@ -284,6 +292,17 @@ function FeatureCard({
 }
 
 export default function DedicatedClusters() {
+  const { siteConfig: { customFields = {} } = {} } = useDocusaurusContext();
+  const demoRequestEndpoint =
+    typeof customFields.demoRequestEndpoint === "string"
+      ? customFields.demoRequestEndpoint
+      : undefined;
+  const turnstileSiteKey =
+    typeof customFields.turnstileSiteKey === "string"
+      ? customFields.turnstileSiteKey
+      : undefined;
+  const [demoModalOpen, setDemoModalOpen] = useState(false);
+
   return (
     <Layout
       // Canonical page for the "managed keycloak" / "keycloak hosting" cluster. Eight of
@@ -320,15 +339,24 @@ export default function DedicatedClusters() {
                 </p>
 
                 <div className="mt-10 flex flex-col items-center justify-center gap-4">
-                  <a
-                    href={HERO.primaryCtaHref}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <button className="btnPrimary min-w-[160px]">
-                      {HERO.primaryCtaLabel}
+                  <div className="flex flex-col items-center justify-center gap-4 sm:flex-row">
+                    <a
+                      href={HERO.primaryCtaHref}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <button className="btnPrimary min-w-[160px]">
+                        {HERO.primaryCtaLabel}
+                      </button>
+                    </a>
+                    <button
+                      type="button"
+                      className="btnSecondary min-w-[160px]"
+                      onClick={() => setDemoModalOpen(true)}
+                    >
+                      {HERO.contactCtaLabel}
                     </button>
-                  </a>
+                  </div>
                   <p className="mb-0 text-sm text-gray-400">
                     {HERO.trialNote}{" "}
                     <Link to="/pricing/hosting/" className="ilink">
@@ -380,20 +408,23 @@ export default function DedicatedClusters() {
             />
 
             <div className="mx-auto mt-14 grid max-w-[var(--content-width-narrow)] grid-cols-1 gap-6 md:grid-cols-3">
-              {BUILT_BY_EXPERTS.cards.map((card, idx) => (
+              {BUILT_BY_EXPERTS.cards.map((card) => (
                 <FeatureCard
-                  key={card.title || idx}
+                  key={card.title}
                   title={card.title}
                   description={card.description}
-                  iconNode={
-                    <IconCheckMarkCircle
-                      aria-hidden="true"
-                      className="size-8 text-sky-300 [&_*]:fill-none [&_*]:stroke-current"
-                    />
-                  }
+                  icon={card.icon}
                   layout="stacked"
                 />
               ))}
+            </div>
+
+            <div className="mt-8 flex justify-center">
+              <Link to={BUILT_BY_EXPERTS.linkHref}>
+                <button className="btnSecondary min-w-[160px]">
+                  {BUILT_BY_EXPERTS.linkLabel}
+                </button>
+              </Link>
             </div>
           </div>
         </Section>
@@ -585,6 +616,13 @@ export default function DedicatedClusters() {
           showCta
           ctaLabel={PAGE_CTA.ctaLabel}
           ctaHref={PAGE_CTA.ctaHref}
+        />
+
+        <DemoModal
+          isOpen={demoModalOpen}
+          onClose={() => setDemoModalOpen(false)}
+          demoRequestEndpoint={demoRequestEndpoint}
+          turnstileSiteKey={turnstileSiteKey}
         />
       </main>
     </Layout>
