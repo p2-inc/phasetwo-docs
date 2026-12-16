@@ -4,7 +4,7 @@ title: "Keycloak 26.8.3: Critical Broker Account Takeover"
 date: 2026-12-15
 authors: [gpatil]
 tags: [keycloak, release, security, upgrades]
-description: Keycloak 26.8.3 fixes 37 CVEs, one critical: any brokered account can log in as a realm admin. Upgrade now if a realm has an external identity provider.
+description: "Keycloak 26.8.3 fixes 37 CVEs, one critical: any brokered account can log in as a realm admin. Upgrade now if a realm has an external identity provider."
 keywords: [keycloak 26.8.3, keycloak release, keycloak news, keycloak security update]
 ---
 
