@@ -16,8 +16,9 @@ const PLACEHOLDER_IMG = "/img/placeholder-keycloak.svg";
 const HERO = {
   title: "Managed Keycloak Hosting on Dedicated Clusters",
   description:
-    "Keep Keycloak and stop operating it. Your realms, extensions and themes run on a cluster of your own, and we handle the upgrades, backups and monitoring.",
-  trialNote: "Every Starter cluster starts with a 30-day free trial.",
+    "Keep Keycloak and stop operating it. Hosted Keycloak, run as a managed service: your realms, extensions and themes run on a cluster of your own, and we handle the upgrades, backups and monitoring.",
+  trialNote:
+    "Every Starter cluster starts with a 30-day free trial, then $149/month with unlimited users.",
   imageSrc: "/img/hero-dedicated-clusters.svg",
   primaryCtaLabel: "Try for Free",
   primaryCtaHref: "https://dash.phasetwo.io/",
@@ -28,7 +29,7 @@ const HERO = {
 const WE_RUN = {
   title: "What We Run for You",
   intro:
-    "Self-hosting Keycloak means owning its upgrades, its backups and the pager. On a dedicated cluster those are ours.",
+    "Self-hosting Keycloak means owning its upgrades, its backups and the pager. With Keycloak as a service on a dedicated cluster, those are ours.",
   cards: [
     {
       title: "Upgrades",
@@ -67,7 +68,7 @@ const WE_RUN = {
 
 const BUILT_BY_EXPERTS = {
   title: "Built by Keycloak Experts",
-  intro: "Authors of the most popular keycloak extensions",
+  intro: "Authors of the most popular Keycloak extensions",
   cards: [
     {
       title: "",
@@ -88,12 +89,12 @@ const BUILT_BY_EXPERTS = {
 const ENHANCED_FEATURES = {
   title: "Enhanced Features that Focus on Application Use Cases",
   intro:
-    "Our deployed image extends core (vanilla) Keycloak with common enterprise application use-cases. These are available to the community as well: link to image and extensions.",
+    "Our deployed image extends core (vanilla) Keycloak with open-source extensions for common enterprise application use cases. The image and the extensions are open source, so the community can run them too.",
   cards: [
     {
       title: "Multi-SSO Linking",
       description:
-        "Enable users to to authenticate using multiple, distinct Identity Providers (IdPs), providing flexibility and easy of use.",
+        "Enable users to authenticate using multiple, distinct Identity Providers (IdPs), providing flexibility and ease of use.",
       imageSrc: "/img/multi-sso-linking.svg",
     },
     {
@@ -118,6 +119,8 @@ const DRIVEN_BY_USAGE = {
   intro: "Focus on what's important, not on billing.",
   leftLead:
     "Many enterprise authentication solutions (including other managed Keycloak providers) charge by user count. We don’t. Users are unlimited on every tier — what differs is the authentication load each cluster is sized for.",
+  leftBody:
+    "Hosting is priced per cluster, not per user. Starter is $149/month.",
   cards: [
     {
       title: "",
@@ -205,7 +208,7 @@ const NO_LIMITS = {
 
 const GLOBAL_DEPLOYMENT = {
   title: "Global Deployments",
-  intro: "Deploy to any major region around the world.",
+  intro: "Run Keycloak in the cloud, in any major region around the world.",
   headline:
     "Our clusters are set up to withstand failure and outage with multi-zone and multi-region configurations. Our approach with IaC means that even if something goes horribly wrong, we can get your system back within minutes.",
   imageSrc: "/img/global-deployments.svg",
@@ -445,7 +448,12 @@ export default function DedicatedClusters() {
                 <p className="text--body-large mb-6">
                   {DRIVEN_BY_USAGE.leftLead}
                 </p>
-                <p className="mb-0">{DRIVEN_BY_USAGE.leftBody}</p>
+                <p className="mb-0">
+                  {DRIVEN_BY_USAGE.leftBody}{" "}
+                  <Link to="/pricing/hosting/" className="ilink">
+                    Compare Premium and Enterprise
+                  </Link>
+                </p>
               </div>
 
               <div className="flex flex-col gap-4 lg:col-span-6">
