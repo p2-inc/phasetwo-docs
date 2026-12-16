@@ -2,15 +2,16 @@
 id: web
 title: Embedded Login for Web Apps
 sidebar_label: Web
-description: Sign users in to Keycloak from a single-page app with your own screens using Phase Two's web SDK, with React components, web components for any framework, a shadcn/ui registry, passkeys, step-up, account widgets and DPoP-bound tokens.
+description: Sign users in to Keycloak from a single-page app with your own screens using Phase Two's web SDK, with React and Vue components, web components for any framework, a shadcn/ui registry, passkeys, step-up, account widgets and DPoP-bound tokens.
 ---
 
-Phase Two's web SDK signs users in to Keycloak from a single-page app with the app's own screens: no redirect to Keycloak's login page and no iframe. It speaks the same challenge protocol as the [iOS](./ios.md), [Android](./android.md), [React Native](./react-native.md) and [Flutter](./flutter.md) SDKs, so the login flow you build in the admin console, with its passwords, passkeys, one-time codes, push approvals, required actions and step-up, runs unchanged in the browser. There are four packages on npm:
+Phase Two's web SDK signs users in to Keycloak from a single-page app with the app's own screens: no redirect to Keycloak's login page and no iframe. It speaks the same challenge protocol as the [iOS](./ios.md), [Android](./android.md), [React Native](./react-native.md) and [Flutter](./flutter.md) SDKs, so the login flow you build in the admin console, with its passwords, passkeys, one-time codes, push approvals, required actions and step-up, runs unchanged in the browser. There are five packages on npm:
 
 - **`@p2-inc/keycloak-web`**: the framework-free core: the login flow, tokens and DPoP, passkeys, the popup fallback, step-up for `fetch`, the account and organization clients, and `LoginController`, a UI-agnostic state machine for any framework.
 - **`@p2-inc/keycloak-web-react`**: hooks and unstyled React components: `<SignIn>`, `<SignUp>`, `<StepUp>`, `<RequiredAction>`, `<StepUpBoundary>` and the account widgets.
 - **`@p2-inc/keycloak-elements`**: web components with a styled default (`<kc-sign-in>`, `<kc-profile>`, `<kc-credentials>` and more), for any framework or none, also as a script-tag bundle.
-- **`@p2-inc/keycloak-web-vue`**: reactive auth state for Vue 3 (a `createKeycloak` plugin and a `useKeycloak()` composable). It has no UI of its own; pair it with the web components.
+- **`@p2-inc/keycloak-web-vue`**: reactive auth state for Vue 3 (a `createKeycloak` plugin and a `useKeycloak()` composable).
+- **`@p2-inc/keycloak-web-vue-components`**: unstyled Vue 3 components, the counterpart of the React package: `<SignIn>`, `<SignUp>`, `<StepUp>`, `<RequiredAction>`, `<StepUpBoundary>` and the account widgets.
 
 For apps built on [shadcn/ui](https://ui.shadcn.com), a registry installs styled copies of the React components into your code.
 
@@ -24,7 +25,7 @@ Embedded login is for apps you publish yourself. For third-party apps, redirecti
 
 - Keycloak 26.4 or later with the native authentication extensions 0.5.0 or later. From 0.5.0 the challenge endpoint answers CORS requests from the client's Web Origins.
 - A browser with WebCrypto, IndexedDB and `fetch` (every current browser), on `https` or `localhost`.
-- React 18.2 or later for the React package, or Vue 3 for the Vue package.
+- React 18.2 or later for the React package, or Vue 3.3 or later for the Vue packages.
 
 ## Configure the client
 
@@ -72,8 +73,8 @@ npm install @p2-inc/keycloak-web @p2-inc/keycloak-web-react
 # Web components, for any framework or none
 npm install @p2-inc/keycloak-web @p2-inc/keycloak-elements
 
-# Vue: reactive auth state, with the web components for the screens
-npm install @p2-inc/keycloak-web @p2-inc/keycloak-web-vue @p2-inc/keycloak-elements
+# Vue components
+npm install @p2-inc/keycloak-web @p2-inc/keycloak-web-vue @p2-inc/keycloak-web-vue-components
 ```
 
 Pin exact versions: before 1.0, any release may change the API.
@@ -131,6 +132,52 @@ function MyPassword({ challenge, submit, isSubmitting }: ChallengeProps<"passwor
 ```
 
 To take over the whole layout, use `render`, or drive the flow yourself with `useLogin()`. Strings are English by default; pass `strings` to `KeycloakProvider` or a component to replace some or all of them.
+
+## Quick start with Vue
+
+`@p2-inc/keycloak-web-vue-components` has the same views as the React package and renders the same markup. Install the `createKeycloak` plugin from `@p2-inc/keycloak-web-vue`; the components read the instance and the signed-in state from it:
+
+```ts
+// main.ts
+import { createApp } from "vue";
+import { KeycloakWeb } from "@p2-inc/keycloak-web";
+import { createKeycloak } from "@p2-inc/keycloak-web-vue";
+import App from "./App.vue";
+
+const kc = KeycloakWeb.configure({
+  issuer: "https://auth.example.com/realms/{realm}",
+  clientId: "my-web-app",
+});
+
+createApp(App).use(createKeycloak(kc)).mount("#app");
+```
+
+```vue
+<script setup lang="ts">
+import { useKeycloak } from "@p2-inc/keycloak-web-vue";
+import { SignIn, StepUpBoundary } from "@p2-inc/keycloak-web-vue-components";
+
+const { isAuthenticated, restoring, user, signOut } = useKeycloak();
+</script>
+
+<template>
+  <StepUpBoundary>
+    <template v-if="!restoring">
+      <SignIn v-if="!isAuthenticated" @result="(result) => console.log(result.kind)" />
+      <button v-else @click="signOut()">Sign out {{ user?.name }}</button>
+    </template>
+  </StepUpBoundary>
+</template>
+```
+
+The plugin restores a stored session when it is installed, and `useKeycloak()` returns read-only refs that follow sign-in, refresh and sign-out in every tab. The props match the React components; the Vue idioms replace the callbacks:
+
+- `onResult` is the `result` event; the account widgets emit `saved`, `changed` and `switched`.
+- To replace the screen of one challenge type, pass `:components="{ password: MyPassword }"` or use a `#challenge-password` slot. The replacement receives `ChallengeProps<"password">`, as in React.
+- The default slot takes over the whole layout, like React's `render`; `useLogin()` drives the flow yourself.
+- The `title` prop or `#title` slot sets the heading, and `:title="null"` hides it.
+
+The components ship without CSS. To use the web components' styled default, link `@p2-inc/keycloak-elements/theme.css` and put `data-kc-theme` (`auto`, `light` or `dark`) on a wrapper. In Nuxt, render them on the client only (`<ClientOnly>` or a `.client.vue` component) and install the plugin in a client plugin (`plugins/keycloak.client.ts`).
 
 ## shadcn/ui
 
@@ -199,7 +246,7 @@ Every element also takes `theme="light|dark"` (by default it follows the system)
 
 ## Vue, Angular and Svelte
 
-In any framework other than React, use the web components for the screens and keep the auth state in the framework's own reactivity. For Vue 3, `@p2-inc/keycloak-web-vue` provides that state:
+In any framework other than React and Vue, use the web components for the screens and keep the auth state in the framework's own reactivity. A Vue app can also use the web components instead of the Vue components, with `@p2-inc/keycloak-web-vue` for the state:
 
 ```ts
 // main.ts
@@ -270,7 +317,7 @@ import {
 - **`<Sessions>`** lists where the user is signed in, with sign-out per session and "Sign out everywhere else".
 - **`<OrganizationSwitcher>`** lists the user's organizations and switches the active one, refreshing the tokens so the `active_organization` claim follows. It renders nothing without the organizations extension.
 
-The web components are `<kc-profile>`, `<kc-credentials>`, `<kc-sessions>` and `<kc-organization-switcher>`. Without the components, use `kc.account()` and `kc.organizations()`.
+The Vue components have the same names, in `@p2-inc/keycloak-web-vue-components`, and the web components are `<kc-profile>`, `<kc-credentials>`, `<kc-sessions>` and `<kc-organization-switcher>`. Without the components, use `kc.account()` and `kc.organizations()`.
 
 The access token needs the `account` audience, which Keycloak adds when the user has the `account` client's `manage-account` role (part of the realm's default roles) and the client has the `roles` scope (a default scope).
 
@@ -395,4 +442,4 @@ With `ssoCookie` set to any mode, `kc.signOut()` ends the whole Keycloak session
 
 ## Full guide
 
-The [web integration guide](https://github.com/p2-inc/native-apps/blob/main/docs/web-integration.md) on GitHub covers every component, element and option, the theme's custom properties, driving the flow without React, and running the demo app against a local Keycloak. The [registry's README](https://github.com/p2-inc/native-apps/blob/main/web/registry/README.md) covers the shadcn/ui items, and the [Vue, Angular and Svelte guide](https://github.com/p2-inc/native-apps/blob/main/docs/web-frameworks.md) the other frameworks.
+The [web integration guide](https://github.com/p2-inc/native-apps/blob/main/docs/web-integration.md) on GitHub covers every component, element and option, the theme's custom properties, driving the flow without React, and running the demo app against a local Keycloak. The [Vue components' README](https://github.com/p2-inc/native-apps/blob/main/web/packages/keycloak-web-vue-components/README.md) covers the Vue components, the [registry's README](https://github.com/p2-inc/native-apps/blob/main/web/registry/README.md) the shadcn/ui items, and the [Vue, Angular and Svelte guide](https://github.com/p2-inc/native-apps/blob/main/docs/web-frameworks.md) the other frameworks.

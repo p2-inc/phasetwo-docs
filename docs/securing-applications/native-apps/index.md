@@ -6,7 +6,7 @@ description: How to add Keycloak login with your own screens to iOS, Android, Re
 
 Native applications are installed on a device, such as a phone, a tablet or a desktop computer. Like any other application, a native app gets a client in Keycloak and signs users in with OpenID Connect. The app is a _public_ client: it can't keep a secret, so it proves each login with PKCE instead. A single-page web app is a public client too. There are two good ways to build the login itself:
 
-- **Native login** with Phase Two's [native authentication for Keycloak](https://github.com/p2-inc/native-apps). The app signs users in with its own screens, and Keycloak still runs the authentication flow and decides what the user has to do. SDKs are available for iOS, Android, React Native, Flutter and the web, where React components, web components and a shadcn/ui registry bring the same screens to single-page apps.
+- **Native login** with Phase Two's [native authentication for Keycloak](https://github.com/p2-inc/native-apps). The app signs users in with its own screens, and Keycloak still runs the authentication flow and decides what the user has to do. SDKs are available for iOS, Android, React Native, Flutter and the web, where React and Vue components, web components and a shadcn/ui registry bring the same screens to single-page apps.
 - **Browser-based login** with a library such as [AppAuth](https://appauth.io/). The app opens Keycloak's login page in the system browser, and the browser hands the result back to the app. This works with any Keycloak and needs no extensions. On the web, the equivalent is redirecting to Keycloak's login page, as in our [JavaScript guide](../javascript.md).
 
 ## How native login works
@@ -74,7 +74,7 @@ Native login:
 - [Android](./android.md): the Kotlin libraries with Jetpack Compose screens.
 - [React Native](./react-native.md): the TurboModule with React screens and an Expo config plugin.
 - [Flutter](./flutter.md): the plugin with Flutter widgets.
-- [Web](./web.md): the web SDK with React components, web components, Vue support and a shadcn/ui registry.
+- [Web](./web.md): the web SDK with React and Vue components, web components and a shadcn/ui registry.
 
 Browser-based login:
 
