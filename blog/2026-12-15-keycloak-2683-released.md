@@ -23,7 +23,7 @@ That 37 is upstream's *Security fixes* list counted entry by entry. Forty CVE id
 | Allow Dynamic Client Registration | **Now.** Revoked bearer tokens still work, and `manage-clients` can switch off fine-grained admin permissions realm-wide |
 | Grant the `impersonation` role in `master` | **This week.** It reaches delegated admins of every other realm |
 | Expose the PAR endpoint publicly | **This week.** Unauthenticated memory exhaustion |
-| Run 26.6 or 26.4 | Take the backport. It is tagged, not released — see below |
+| Run 26.6 or 26.4 | Take the backport: it carries every high and critical Keycloak fix. It is tagged, not released — see below |
 | Run 26.7 | **No patch exists.** `release/26.7` is gone; 26.8.3 is the only path |
 
 ## The critical: a broker login that is not bound to a user
@@ -51,14 +51,16 @@ The remaining 28 are 22 medium, one low, and **five with no published advisory**
 
 Upstream tagged 26.6.10 and 26.4.19 the same afternoon as 26.8.3 and released neither, which is normal: [backports are tagged, never announced](/blog/keycloak-lts-backport-images). We build images for them.
 
-| Branch | Newest release | Newest tag | Runnable image |
-|---|---|---|---|
-| 26.8 | 26.8.3 | 26.8.3 | [`26.8.3`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.8.3) |
-| 26.6 | *(none since 26.6.4)* | 26.6.10 | [`26.6.10`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.6.10) |
-| 26.4 | *(none since 26.4.7)* | 26.4.19 | [`26.4.19`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.4.19) |
-| 26.7 | 26.7.5 | 26.7.5 | `26.7.5` — **nothing from this round** |
+| Branch | Newest release | Newest tag | Of the 37 fixes | Runnable image |
+|---|---|---|---|---|
+| 26.8 | 26.8.3 | 26.8.3 | all 37 | [`26.8.3`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.8.3) |
+| 26.6 | 26.6.4, which predates them | 26.6.10 | 33 | [`26.6.10`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.6.10) |
+| 26.4 | 26.4.7, which predates them | 26.4.19 | 10 | [`26.4.19`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.4.19) |
+| 26.7 | 26.7.5 | 26.7.5 | none | `26.7.5` — **nothing from this round** |
 
-The Keycloak advisories carry no affected-version data, so there is no published backport map; we matched fix commits on each branch instead. Both 26.6.10 and 26.4.19 carry the December set, including the fix for the critical flaw. 26.4.19 holds far fewer commits since its previous tag, so assume 26.4 is missing more of the rest and check the branch for the CVE you care about. One fix is demonstrably absent from both: the SAML `OneTimeUse` enforcement, CVE-2026-18967, is nowhere in the SAML IdP config on either tag.
+The advisories carry no affected-version data for Keycloak, but upstream labels each CVE issue with the releases that carry its fix, and those labels give an exact map. **Both backports carry the critical fix and all seven high ones in Keycloak itself**, so holding on 26.6 or 26.4 is defensible this time. The eighth high is the Vert.x library fix, which landed on 26.8.3 only.
+
+Below that line the branches diverge sharply. 26.6.10 is missing four: the SAML `OneTimeUse` enforcement (CVE-2026-18967), the SCIM per-user authorization fix (CVE-2026-116470) and two dependency bumps, one of them the Vert.x cache fix above. 26.4.19 is missing 27 — it has the December set and two medium fixes and nothing else, including none of the fourteen dependency CVEs. If you are on 26.4 and one of the mediums is the one you care about, 26.8.3 is where it is.
 
 ## Breaking changes and migration
 
