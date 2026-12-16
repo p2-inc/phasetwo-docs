@@ -1,86 +1,80 @@
 ---
 slug: keycloak-2683-released
-title: "Keycloak 26.8.3: 37 Security Fixes, 13 Unrated"
+title: "Keycloak 26.8.3: Critical Broker Account Takeover"
 date: 2026-12-15
 authors: [gpatil]
 tags: [keycloak, release, security, upgrades]
-description: Keycloak 26.8.3 fixes 37 CVEs, and 13 carry no advisory and no severity — among them a WebAuthn 0-click account takeover and one introduced in 26.8.2 itself.
+description: Keycloak 26.8.3 fixes 37 CVEs, one critical: any brokered account can log in as a realm admin. Upgrade now if a realm has an external identity provider.
 keywords: [keycloak 26.8.3, keycloak release, keycloak news, keycloak security update]
 ---
 
-**Bottom line: upgrade now if you run 26.8.2, use the WebAuthn Passwordless authenticator, or hand the `impersonation` role to anyone short of a full realm admin.** Keycloak 26.8.3 fixes 37 CVEs, and the two with the worst descriptions — a 0-click account takeover in passwordless login and an account takeover introduced in 26.8.2 — have **no published advisory**, so neither carries a severity you can plan against. Budget real time: this patch ships eighteen breaking changes.
+**Bottom line: upgrade now if any realm brokers to an external identity provider; this week otherwise.** Keycloak 26.8.3 fixes 37 CVEs, one of them critical. An attacker holding a valid account on any brokered IdP can complete a broker login, switch the active user in that session, and be authenticated as any local account — realm administrators included — with no password and no MFA. Backports are tagged for 26.6 and 26.4. **26.7 gets nothing: the branch is end of life.**
 
 <!-- truncate -->
 
-That 37 is upstream's *Security fixes* list counted entry by entry; three other CVE ids in the notes are earlier issues it repairs.
+That 37 is upstream's *Security fixes* list counted entry by entry. Forty CVE ids appear in the notes; three are earlier CVEs whose incomplete fixes this release repairs. Twenty-three are in Keycloak itself, fourteen in bundled dependencies.
 
 ## Should you upgrade?
 
 | If you… | When |
 |---|---|
-| Run 26.8.2 | **Now.** [CVE-2026-127227](https://github.com/keycloak/keycloak/issues/56244): in 26.8.2 the post-broker login flag is not bound to the user who completed it |
-| Use the WebAuthn Passwordless authenticator | **Now.** [CVE-2026-114461](https://github.com/keycloak/keycloak/issues/56248), titled "Authentication Bypass to 0-click Account Takeover" |
-| Grant `impersonation` below full realm admin | **Now.** [CVE-2026-133431](https://github.com/keycloak/keycloak/issues/56246) reaches administrators of *other* realms |
-| Have an [identity provider](/docs/keycloak/idp/) with **Link only** set, and use legacy token exchange or the JWT grant | **This week.** [CVE-2026-133222](https://github.com/keycloak/keycloak/issues/56243) |
-| Expose the PAR endpoint publicly | **This week.** [CVE-2026-112206](https://github.com/keycloak/keycloak/issues/56249), unauthenticated heap exhaustion |
-| Run 26.6 or 26.4 | Take the backport tag, 26.6.10 or 26.4.19. Neither was announced |
-| Run 26.7 | **No patch exists.** `release/26.7` is archived; 26.8.3 is the only path |
-| Run OIDC only, no brokering or PAR | Normal cycle — read the breaking changes first |
+| Broker to any external IdP — OIDC, SAML or social | **Now.** CVE-2026-127227, CVSS 9.6, full account takeover |
+| Offer WebAuthn passwordless login | **Now.** CVE-2026-114461, CVSS 8.1, takeover with no victim interaction |
+| Allow Dynamic Client Registration | **Now.** Revoked bearer tokens still work, and `manage-clients` can switch off fine-grained admin permissions realm-wide |
+| Grant the `impersonation` role in `master` | **This week.** It reaches delegated admins of every other realm |
+| Expose the PAR endpoint publicly | **This week.** Unauthenticated memory exhaustion |
+| Run 26.6 or 26.4 | Take the backport. It is tagged, not released — see below |
+| Run 26.7 | **No patch exists.** `release/26.7` is gone; 26.8.3 is the only path |
 
-## The thirteen with no severity
+## The critical: a broker login that is not bound to a user
 
-Thirteen of the 37 have no published advisory, so they are **unrated**, and we will not estimate. Eight are the batch disclosed alongside this release ([#56242](https://github.com/keycloak/keycloak/issues/56242)–[#56249](https://github.com/keycloak/keycloak/issues/56249)), four are dependency bumps, and one is [CVE-2026-119605](https://github.com/keycloak/keycloak/issues/54485), a forged authorization code that detaches another client's session.
+[CVE-2026-127227](https://nvd.nist.gov/vuln/detail/CVE-2026-127227) / [GHSA-rhfc-r2wr-85hh](https://github.com/advisories/GHSA-rhfc-r2wr-85hh), **critical, CVSS 9.6** (`AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N`). Keycloak records that a post-broker login flow finished in the authentication session, but not *who* finished it. Anyone with a valid account on a brokered [identity provider](/docs/keycloak/idp/) can then switch the session's active user and be logged in as whoever they name, bypassing the password and any second factor.
 
-Three bound who moves today:
+The upstream issue title says "in 26.8.2", but the fix went to 26.6 and 26.4 in the same round — treat every branch as affected unless the advisory says otherwise.
 
-- **CVE-2026-114461** — the fix makes changing an already-selected user mid-flow throw rather than proceed ("Authentication sessions retain one selected user" in the migration guide).
-- **CVE-2026-127227** — named against 26.8.2 specifically; we found no matching commit on the 26.6 or 26.4 branches, consistent with the title.
-- **CVE-2026-133431** — cross-realm administrative impersonation. If `impersonation` is delegated anywhere, audit who holds it.
-
-A missing advisory is a gap in the public record, not a verdict. Check [GitHub's advisory database](https://github.com/advisories) for these ids before deciding.
-
-## The twenty-four that are rated
-
-One high, 22 medium, one low. The ones that change how something is configured:
+## The eight high-severity fixes
 
 | CVE / advisory | Severity | What it is |
 |---|---|---|
-| [CVE-2026-118489](https://nvd.nist.gov/vuln/detail/CVE-2026-118489) / [GHSA-c6p9-42vh-5r44](https://github.com/advisories/GHSA-c6p9-42vh-5r44) | **high 7.5** | Vert.x `CachingWebClient` serves one user's cached response, possibly a session cookie, to another. The rating is the library's, not Keycloak's |
-| [CVE-2026-109082](https://nvd.nist.gov/vuln/detail/CVE-2026-109082) / [GHSA-68jh-rrf2-v9vr](https://github.com/advisories/GHSA-68jh-rrf2-v9vr) | medium 6.8 | CIBA never checked a client was authorized to use it, so a public client could reach a user's tokens with no secret |
-| [CVE-2026-116468](https://nvd.nist.gov/vuln/detail/CVE-2026-116468) / [GHSA-pp48-27fj-q9cx](https://github.com/advisories/GHSA-pp48-27fj-q9cx) | medium 6.6 | Moving a group under an administrative parent confers realm-admin on its members. Incomplete fix of [CVE-2026-94000](https://github.com/advisories/GHSA-3g7j-6fqv-v2q4) |
-| [CVE-2026-18967](https://nvd.nist.gov/vuln/detail/CVE-2026-18967) / [GHSA-fghp-hcwh-75j2](https://github.com/advisories/GHSA-fghp-hcwh-75j2) | medium 6.4 | A captured SAML assertion could be replayed in IdP-initiated brokered login |
-| [CVE-2026-105302](https://nvd.nist.gov/vuln/detail/CVE-2026-105302) / [GHSA-3xph-hcf4-hx94](https://github.com/advisories/GHSA-3xph-hcf4-hx94) | medium 5.7 | User Session Note mapper exposes upstream access tokens to managed clients |
-| [CVE-2026-116470](https://nvd.nist.gov/vuln/detail/CVE-2026-116470) / [GHSA-295w-hqm7-77fg](https://github.com/advisories/GHSA-295w-hqm7-77fg) | medium 4.4 | SCIM user listing returned every user's PII without a per-user view check |
+| [CVE-2026-114461](https://nvd.nist.gov/vuln/detail/CVE-2026-114461) / [GHSA-77pf-798h-5vj8](https://github.com/advisories/GHSA-77pf-798h-5vj8) | high 8.1 | WebAuthn passwordless accepts a new username after an identity is already set — a silent identity swap |
+| [CVE-2026-133434](https://nvd.nist.gov/vuln/detail/CVE-2026-133434) / [GHSA-5xw4-37jq-w828](https://github.com/advisories/GHSA-5xw4-37jq-w828) | high 8.1 | Client registration ignores token revocation and disabled users and clients; reads client secrets |
+| [CVE-2026-112206](https://nvd.nist.gov/vuln/detail/CVE-2026-112206) / [GHSA-r33c-rgj7-3mxm](https://github.com/advisories/GHSA-r33c-rgj7-3mxm) | high 7.5 | PAR caches the whole raw request body for 31 minutes — unauthenticated memory exhaustion |
+| [CVE-2026-118489](https://nvd.nist.gov/vuln/detail/CVE-2026-118489) / [GHSA-c6p9-42vh-5r44](https://github.com/advisories/GHSA-c6p9-42vh-5r44) | high 7.5 | Vert.x `CachingWebClient` serves one user's response to another. The library, not a Keycloak control |
+| [CVE-2026-133222](https://nvd.nist.gov/vuln/detail/CVE-2026-133222) / [GHSA-xfqr-59r4-rq63](https://github.com/advisories/GHSA-xfqr-59r4-rq63) | high 7.4 | Link-only IdPs still issue tokens through legacy token exchange, bypassing MFA |
+| [CVE-2026-133227](https://nvd.nist.gov/vuln/detail/CVE-2026-133227) / [GHSA-pwmm-f424-3827](https://github.com/advisories/GHSA-pwmm-f424-3827) | high 7.4 | Unicode email domains canonicalise to a different registrable domain, delivering password resets to its owner |
+| [CVE-2026-133431](https://nvd.nist.gov/vuln/detail/CVE-2026-133431) / [GHSA-v8w8-hv9m-336r](https://github.com/advisories/GHSA-v8w8-hv9m-336r) | high 7.2 | `impersonation` in `master` can impersonate delegated admins of other realms |
+| [CVE-2026-135100](https://nvd.nist.gov/vuln/detail/CVE-2026-135100) / [GHSA-vxh7-f72f-9vw7](https://github.com/advisories/GHSA-vxh7-f72f-9vw7) | high 7.2 | Client registration lets `manage-clients` edit the `admin-permissions` client and disable FGAP realm-wide |
 
-Nine more are library bumps — five in OW2 ASM, four in MariaDB Connector/J — whose patched ranges are **library** versions, not Keycloak ones. The last nine are Keycloak fixes rated 4.2 to 5.4, among them a PAR single-use bypass, an HOTP race, UMA registration, required actions bypassed via `kc_action`, client-secret retrieval through installation providers. All are in the [release notes](https://github.com/keycloak/keycloak/releases/tag/26.8.3).
+The remaining 28 are 22 medium, one low, and **five with no published advisory**: CVE-2026-119605, a forged authorization code that detaches another client's session, plus four dependency CVEs. Unrated means the public record carries no severity, not that the issue is minor; judge your own exposure from the [release notes](https://github.com/keycloak/keycloak/releases/tag/26.8.3).
 
-## If you run 26.7, 26.6 or 26.4
+## If you run 26.6, 26.4 or 26.7
 
-Upstream tagged **26.6.10** and **26.4.19** within half an hour of 26.8.3 and published no release for either — normal, and easy to miss: every 26.4 tag since 26.4.7 shipped this way.
-
-All eight newly disclosed CVEs appear by commit subject on both branches. One 26.8.3 change is **absent** from both: the SAML OneTimeUse enforcement, CVE-2026-18967. We did not match all 37 fixes on every branch: read this as a branch-level answer, not a per-CVE guarantee.
+Upstream tagged 26.6.10 and 26.4.19 the same afternoon as 26.8.3 and released neither, which is normal: [backports are tagged, never announced](/blog/keycloak-lts-backport-images). We build images for them.
 
 | Branch | Newest release | Newest tag | Runnable image |
 |---|---|---|---|
-| 26.8 | 26.8.3 | 26.8.3 | `quay.io/phasetwo/keycloak:26.8.3` |
-| 26.6 | *(26.6.4, June)* | 26.6.10 | `quay.io/phasetwo/keycloak:26.6.10` |
-| 26.4 | *(26.4.7, Dec 2025)* | 26.4.19 | `quay.io/phasetwo/keycloak:26.4.19` |
-| 26.7 | 26.7.5 | 26.7.5 | **No fix.** Branch archived |
+| 26.8 | 26.8.3 | 26.8.3 | [`26.8.3`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.8.3) |
+| 26.6 | *(none since 26.6.4)* | 26.6.10 | [`26.6.10`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.6.10) |
+| 26.4 | *(none since 26.4.7)* | 26.4.19 | [`26.4.19`](https://quay.io/repository/phasetwo/keycloak?tab=tags&tag=26.4.19) |
+| 26.7 | 26.7.5 | 26.7.5 | `26.7.5` — **nothing from this round** |
 
-We build images for these tags, [including the ones upstream never announces](/blog/keycloak-lts-backport-images) — though the three cut today were not yet built when this was written, so check [the tag list](https://quay.io/repository/phasetwo/keycloak?tab=tags).
+The Keycloak advisories carry no affected-version data, so there is no published backport map; we matched fix commits on each branch instead. Both 26.6.10 and 26.4.19 carry the December set, including the fix for the critical flaw. 26.4.19 holds far fewer commits since its previous tag, so assume 26.4 is missing more of the rest and check the branch for the CVE you care about. One fix is demonstrably absent from both: the SAML `OneTimeUse` enforcement, CVE-2026-18967, is nowhere in the SAML IdP config on either tag.
 
 ## Breaking changes and migration
 
-Eighteen, counted from the [26.8.3 migration section](https://www.keycloak.org/docs/latest/upgrading/#migrating-to-26-8-3). The ones most likely to break you:
+Mostly the hardening behind the CVEs above:
 
-- **CIBA requires client authentication.** Public clients using CIBA stop working.
-- **Link-only identity providers cannot issue tokens.** If you use the legacy external-to-internal token exchange or the JWT authorization grant through such a provider, clear **Link only** first — which also lets users log in through it.
-- **PAR rejects oversized parameters** with `invalid_request` where it used to ignore them silently. Set `add-req-params-max-overall-size` to fit your largest legitimate request.
-- **Realm-level default client scope endpoints require `manage-realm`**, not `manage-clients`.
-- **Logins that miss the client's requested authentication level are rejected**, not downgraded. A notable change rather than a breaking one, but it surfaces as failed logins.
+- **SAML assertions carrying a `OneTimeUse` condition are no longer replayable.** A new *OneTimeUse maximum age* on the SAML IdP bounds how long one is remembered; default 1 hour.
+- **Link-only IdPs cannot issue tokens.** Legacy token exchange and the JWT authorization grant now refuse (CVE-2026-133222).
+- **Client registration enforces the bearer token lifecycle** — an invalidated token gets HTTP 401 (CVE-2026-133434).
+- **PAR rejects oversized parameters** (CVE-2026-112206), and PAR metadata leaves discovery when the `par` feature is off.
+- **Unicode email domains require the *Allow UTF-8* option, which now requires an SMTP server that advertises SMTPUTF8.** Check yours first or internationalised addresses stop receiving mail.
+- **Realm-level default client scope endpoints require `manage-realm`.**
+
+The full list is in the [migration changes](https://www.keycloak.org/docs/latest/upgrading/#migration-changes), which does cover 26.8.3.
 
 ## How to upgrade
 
-Rehearse CIBA, the PAR limits and the ACR change on staging: all three fail as rejections, not warnings. Our [production checklist](/blog/keycloak-production-checklist) covers the exposure questions and [self-service upgrades](/docs/self-service/upgrades) the mechanics; re-read [26.8.2](/blog/keycloak-2682-released) if you skipped it.
+Rehearse the SMTPUTF8 and link-only IdP changes on staging; both fail quietly, one at password-reset time. [Self-service upgrades](/docs/self-service/upgrades) covers the mechanics, our [production checklist](/blog/keycloak-production-checklist) the exposure questions above; re-read [26.8.2](/blog/keycloak-2682-released) if you skipped it.
 
 Our [managed Keycloak](/hosting/dedicated-clusters/) clusters are patched in our maintenance windows, under SOC 2 Type II and ISO 27001. [Talk to us](/contact) if you would rather not schedule this one yourself.
