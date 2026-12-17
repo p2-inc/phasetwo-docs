@@ -2,7 +2,7 @@
 id: web
 title: Embedded Login for Web Apps
 sidebar_label: Web
-description: Sign users in to Keycloak from a single-page app with your own screens using Phase Two's web SDK, with React and Vue components, web components for any framework, a shadcn/ui registry, passkeys, step-up, account widgets and DPoP-bound tokens.
+description: Sign users in to Keycloak from a single-page app with your own screens using Phase Two's web SDK, with React and Vue components, web components for any framework, shadcn/ui and shadcn-vue registries, passkeys, step-up, account widgets and DPoP-bound tokens.
 ---
 
 Phase Two's web SDK signs users in to Keycloak from a single-page app with the app's own screens: no redirect to Keycloak's login page and no iframe. It speaks the same challenge protocol as the [iOS](./ios.md), [Android](./android.md), [React Native](./react-native.md) and [Flutter](./flutter.md) SDKs, so the login flow you build in the admin console, with its passwords, passkeys, one-time codes, push approvals, required actions and step-up, runs unchanged in the browser. There are five packages on npm:
@@ -13,7 +13,7 @@ Phase Two's web SDK signs users in to Keycloak from a single-page app with the a
 - **`@p2-inc/keycloak-web-vue`**: reactive auth state for Vue 3 (a `createKeycloak` plugin and a `useKeycloak()` composable).
 - **`@p2-inc/keycloak-web-vue-components`**: unstyled Vue 3 components, the counterpart of the React package: `<SignIn>`, `<SignUp>`, `<StepUp>`, `<RequiredAction>`, `<StepUpBoundary>` and the account widgets.
 
-For apps built on [shadcn/ui](https://ui.shadcn.com), a registry installs styled copies of the React components into your code.
+For apps built on [shadcn/ui](https://ui.shadcn.com) or [shadcn-vue](https://www.shadcn-vue.com), a registry installs styled copies of the components into your code.
 
 The packages are licensed under Apache 2.0 and share one version line with the server extensions and the native SDKs; the web packages are on npm from 0.5.0. They are below 1.0, so their API may change between releases. Your Keycloak needs the native authentication extensions; see [Server setup](./server-setup.md).
 
@@ -135,13 +135,13 @@ To take over the whole layout, use `render`, or drive the flow yourself with `us
 
 ## Quick start with Vue
 
-`@p2-inc/keycloak-web-vue-components` has the same views as the React package and renders the same markup. Install the `createKeycloak` plugin from `@p2-inc/keycloak-web-vue`; the components read the instance and the signed-in state from it:
+`@p2-inc/keycloak-web-vue-components` has the same views as the React package and renders the same markup. Install its `createKeycloak` plugin; the components read the instance and the signed-in state from it. The package also exports `useKeycloak`, so an app needs a single import (it re-exports both from `@p2-inc/keycloak-web-vue`, in 0.9.0 and later):
 
 ```ts
 // main.ts
 import { createApp } from "vue";
 import { KeycloakWeb } from "@p2-inc/keycloak-web";
-import { createKeycloak } from "@p2-inc/keycloak-web-vue";
+import { createKeycloak } from "@p2-inc/keycloak-web-vue-components";
 import App from "./App.vue";
 
 const kc = KeycloakWeb.configure({
@@ -154,8 +154,7 @@ createApp(App).use(createKeycloak(kc)).mount("#app");
 
 ```vue
 <script setup lang="ts">
-import { useKeycloak } from "@p2-inc/keycloak-web-vue";
-import { SignIn, StepUpBoundary } from "@p2-inc/keycloak-web-vue-components";
+import { SignIn, StepUpBoundary, useKeycloak } from "@p2-inc/keycloak-web-vue-components";
 
 const { isAuthenticated, restoring, user, signOut } = useKeycloak();
 </script>
@@ -189,6 +188,17 @@ npx shadcn@latest add https://raw.githubusercontent.com/p2-inc/native-apps/main/
 ```
 
 `@/components/keycloak-sign-in` then has `SignIn`, `SignUp`, `ResetPassword`, `StepUp`, `RequiredAction` and `StepUpDialog` as shadcn cards and dialogs, and `@/components/keycloak-account` has `Profile`, `Credentials`, `Sessions` and `OrganizationSwitcher`. They take the same props as the package's components. To pin a release, replace `main` in the URL with its tag, for example `0.5.0`. The items work with shadcn/ui on Base UI (the default) and on Radix; on the React Aria base, use the unstyled components of `@p2-inc/keycloak-web-react` instead.
+
+## shadcn-vue
+
+For Vue apps on [shadcn-vue](https://www.shadcn-vue.com), a second registry copies the same styled components into your app as Vue single-file components, built on shadcn-vue's primitives and the composables of `@p2-inc/keycloak-web-vue-components`:
+
+```bash
+npx shadcn-vue@latest add https://raw.githubusercontent.com/p2-inc/native-apps/main/web/registry-vue/public/r/keycloak-sign-in.json
+npx shadcn-vue@latest add https://raw.githubusercontent.com/p2-inc/native-apps/main/web/registry-vue/public/r/keycloak-account.json
+```
+
+The components land in `@/components/keycloak-sign-in` and `@/components/keycloak-account` with the same names as in the shadcn/ui registry, and need Vue 3.5 or later and the `createKeycloak` plugin from [Quick start with Vue](#quick-start-with-vue). They take the shadcn/ui registry's props in Vue's idioms: `result`, `saved`, `changed` and `switched` events, a `#footer` slot and `class`; `:title="null"` hides an account widget's heading. To pin a release, replace `main` in the URL with its tag.
 
 ## Web components
 
