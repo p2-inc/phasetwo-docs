@@ -135,13 +135,13 @@ To take over the whole layout, use `render`, or drive the flow yourself with `us
 
 ## Quick start with Vue
 
-`@p2-inc/keycloak-web-vue-components` has the same views as the React package and renders the same markup. Install the `createKeycloak` plugin from `@p2-inc/keycloak-web-vue`; the components read the instance and the signed-in state from it:
+`@p2-inc/keycloak-web-vue-components` has the same views as the React package and renders the same markup. Install its `createKeycloak` plugin; the components read the instance and the signed-in state from it. The package also exports `useKeycloak`, so an app needs a single import (it re-exports both from `@p2-inc/keycloak-web-vue`, in 0.9.0 and later):
 
 ```ts
 // main.ts
 import { createApp } from "vue";
 import { KeycloakWeb } from "@p2-inc/keycloak-web";
-import { createKeycloak } from "@p2-inc/keycloak-web-vue";
+import { createKeycloak } from "@p2-inc/keycloak-web-vue-components";
 import App from "./App.vue";
 
 const kc = KeycloakWeb.configure({
@@ -154,8 +154,7 @@ createApp(App).use(createKeycloak(kc)).mount("#app");
 
 ```vue
 <script setup lang="ts">
-import { useKeycloak } from "@p2-inc/keycloak-web-vue";
-import { SignIn, StepUpBoundary } from "@p2-inc/keycloak-web-vue-components";
+import { SignIn, StepUpBoundary, useKeycloak } from "@p2-inc/keycloak-web-vue-components";
 
 const { isAuthenticated, restoring, user, signOut } = useKeycloak();
 </script>
