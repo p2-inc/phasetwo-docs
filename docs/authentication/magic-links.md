@@ -7,7 +7,7 @@ Magic links are a type of password-less authentication that let your users log i
 
 Email must be configured before setting up magic links. See the [email setup guide](/docs/getting-started/email#server-configuration) if you haven't already done that.
 
-Magic links are provided by the open source [keycloak-magic-link](https://github.com/p2-inc/keycloak-magic-link) extension, which is included on every Phase Two cluster. It provides three authenticators you can use in a browser flow:
+Magic links are provided by the [keycloak-magic-link](https://github.com/p2-inc/keycloak-magic-link) extension, which is included on every Phase Two cluster. To install and configure it on a Keycloak you run yourself, follow the [magic link tutorial](/tutorials/authentication/magic-links/), which also covers the link lifetime, reuse and user-creation defaults. It provides three authenticators you can use in a browser flow:
 
 | Authenticator               | What the user does                                                                                                                                        |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,0 +1,470 @@
+---
+id: magic-links
+title: Magic Link Passwordless Email Login in Keycloak
+description: Keycloak has no magic link of its own. Install the extension, bind the flow, and ship passwordless email login — with the defaults that bite you named.
+keywords:
+  - does keycloak support magic links
+  - keycloak magic link
+  - keycloak passwordless email login
+  - magic link login example
+  - keycloak passwordless authentication
+  - keycloak email login without password
+difficulty: intermediate
+time: 30 minutes
+keycloak_version: "26.8.3"
+prerequisites:
+  - Docker
+  - A Keycloak admin login
+  - Comfort with `curl`, `jq` and `kcadm.sh`
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Magic Link Passwordless Email Login in Keycloak
+
+**No, Keycloak does not support magic links out of the box.** Its passwordless story is
+WebAuthn and passkeys; the words "magic link" appear nowhere in the server administration or
+server development guides. Emailed sign-in links come from an extension, and the setup is
+four steps:
+
+1. Drop a provider jar into `/opt/keycloak/providers/` and restart.
+2. Give the realm an SMTP relay, because the whole mechanism is an email.
+3. Bind the `magic link` flow the extension installs as the realm's **browser flow**.
+4. Change three defaults — link lifetime, reuse, and user auto-creation — which are set for
+   convenience, not for your threat model.
+
+Step 4 is the one nobody writes down. Out of the box a magic link is valid for **24 hours**
+and can be redeemed **more than once**, and typing an address that belongs to nobody
+**creates an account**.
+
+:::info Tested against
+Keycloak **26.8.3** (`quay.io/keycloak/keycloak:26.8.3 start-dev`) with
+[keycloak-magic-link](https://github.com/p2-inc/keycloak-magic-link) **0.104** from Maven
+Central, Mailpit 1.35.1 as the relay. Every command, token payload, error string and page
+message below is copied from a run on 2026-12-21.
+:::
+
+## What you'll build
+
+A realm where a user types an email address, gets a link, clicks it on whatever device is
+nearest, and lands back at your application holding an authorization code — plus the REST
+endpoint that lets your own backend mint those links for onboarding mail and invitations.
+
+Before starting, know what you are accepting. A magic link moves the security of the account
+to the security of the mailbox and to every hop in between: the relay, the spam filter, the
+corporate mail gateway that pre-fetches links to scan them. That last one is not theoretical,
+and it is why one of the defaults below is what it is.
+
+## Prerequisites
+
+Keycloak, and somewhere for the mail to land. [Mailpit](https://mailpit.axllent.org/) accepts
+anything and shows it in a browser:
+
+```bash
+docker network create kcnet
+
+docker run -d --name mailpit --network kcnet --memory 256m \
+  -p 127.0.0.1:8025:8025 axllent/mailpit:latest \
+  --smtp-auth-accept-any --smtp-auth-allow-insecure
+```
+
+Both flags are needed on current Mailpit — with only `--smtp-auth-accept-any` the container
+exits immediately with `authentication requires STARTTLS or TLS encryption`, and you will
+spend the next twenty minutes debugging Keycloak instead. If this is your first Keycloak, run
+[Run Keycloak locally in 5 minutes](/tutorials/getting-started/run-keycloak-locally/) first;
+if mail itself is new, [configure SMTP](/tutorials/authentication/smtp/) is the companion to
+this page.
+
+## Step 1 — Install the extension
+
+The jar is published to Maven Central on every merge. Download it and mount it into the
+image's `providers` directory:
+
+```bash
+mkdir -p ~/kc-providers && cd ~/kc-providers
+curl -sSLO https://repo1.maven.org/maven2/io/phasetwo/keycloak/keycloak-magic-link/0.104/keycloak-magic-link-0.104.jar
+
+docker run -d --name kc --network kcnet --memory 1536m -p 127.0.0.1:8080:8080 \
+  -v ~/kc-providers/keycloak-magic-link-0.104.jar:/opt/keycloak/providers/keycloak-magic-link-0.104.jar:ro \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.3 start-dev
+```
+
+`start-dev` re-runs the Quarkus build when the `providers` directory changes, so there is no
+separate `kc.sh build` — it costs about 8 seconds of augmentation on first boot, and this run
+reported `started in 13.061s`. In production you bake the jar into your image and run
+`kc.sh build` at image build time instead.
+
+Pin the version. `latest` on an extension that tracks Keycloak's internal SPIs is how you
+find out at 3am that an upgrade moved an interface.
+
+Prove the jar loaded before you configure anything:
+
+```bash
+kcadm() { docker exec -i kc /opt/keycloak/bin/kcadm.sh "$@"; }
+
+kcadm config credentials --server http://localhost:8080 \
+  --realm master --user admin --password admin
+
+kcadm get authentication/authenticator-providers -r master \
+  | jq -r '.[] | select(.id | test("magic|login-token|ext-")) | "\(.id)\t\(.displayName)"' | sort
+```
+
+```
+direct-grant-login-token                Login Token Direct Grant
+ext-auth-activation-gate                Activation Gate
+ext-auth-activation-reset-email         Send Activation or Reset Email
+ext-auth-cloudflare-turnstile           Cloudflare Turnstile validation
+ext-auth-turnstile-username-password    Cloudflare Turnstile Username Password Form
+ext-email-otp                           Email OTP
+ext-magic-active-org                    Magic Link (Active Org)
+ext-magic-form                          Magic Link
+login-token-form                        Login Token
+login-token-verifier                    Login Token (with login_hint)
+magic-link-continuation-form            Magic Link continuation
+```
+
+Eleven authenticators, plus two action-token handlers and three realm REST endpoints. The
+four that matter here:
+
+| Provider id | Shown as | What it does |
+|---|---|---|
+| `ext-magic-form` | Magic Link | Emails a link; the session is created wherever the link is opened |
+| `magic-link-continuation-form` | Magic Link continuation | Emails a link; the session is created in the **original** tab, which polls |
+| `ext-email-otp` | Email OTP | Emails a six-digit code instead of a link |
+| `login-token-form` | Login Token | Redeems a token your backend minted, inside a normal browser flow |
+
+### The flow that appears on its own
+
+Creating a realm now writes a top-level built-in flow called `magic link`, and the server log
+says so:
+
+```
+INFO  [io.phasetwo.keycloak.magic.MagicLink] creating built-in auth flow for magic link
+INFO  [io.phasetwo.keycloak.magic.MagicLink] adding execution ext-magic-form for auth flow for magic link forms
+```
+
+It is Cookie → Identity Provider Redirector → a `magic link forms` sub-flow holding the Magic
+Link execution, and because it is flagged built-in neither the console nor the Admin API will
+delete it. It is not bound to anything until you bind it, so an unused realm is unaffected.
+To stop it being created at all, start the server with:
+
+```
+KC_SPI_AUTHENTICATOR__EXT_MAGIC_FORM__CREATE_DEFAULT_FLOW=false
+```
+
+Verified: with that set, a new realm comes up with the seven stock flows and no `magic link`.
+It only affects realms created while it is set — existing flows stay.
+
+## Step 2 — Point the realm at a relay
+
+```bash
+kcadm create realms -s realm=magic -s enabled=true
+
+kcadm update realms/magic \
+  -s 'smtpServer.host=mailpit' \
+  -s 'smtpServer.port=1025' \
+  -s 'smtpServer.from=login@example.com' \
+  -s 'smtpServer.fromDisplayName=Example Login'
+```
+
+Read it back with `kcadm get realms/magic` and not with `--fields smtpServer`: the field
+filter renders nested objects as `{ }` whether or not they are populated, which looks exactly
+like the update having failed.
+
+## Step 3 — Bind the flow
+
+```bash
+kcadm update realms/magic -s browserFlow="magic link"
+```
+
+That is the whole change. The realm's login page now has one field.
+
+Create a client to log in to, if you don't have one:
+
+```bash
+kcadm create clients -r magic -s clientId=webapp -s enabled=true \
+  -s publicClient=true -s standardFlowEnabled=true \
+  -s 'redirectUris=["http://localhost:9090/*"]'
+```
+
+## Step 4 — Log in
+
+Open the realm's authorization URL in a browser:
+
+```
+http://localhost:8080/realms/magic/protocol/openid-connect/auth?client_id=webapp&response_type=code&scope=openid&state=xyz123&redirect_uri=http%3A%2F%2Flocalhost%3A9090%2Fcallback
+```
+
+You get a single input. Two things to notice: the field is
+still named `username` and still labelled **"Username or email"**, because the authenticator
+extends Keycloak's own username/password form and just drops the password. Fixing that
+wording is a [login theme](/tutorials/customization/login-theme/) change, not a setting.
+
+Submit an address and the page becomes:
+
+```
+Check your email, and click on the link to log in!
+```
+
+The mail that lands has the realm name in the subject:
+
+```
+Subject: Log in to magic
+From:    Example Login <login@example.com>
+
+Someone requested a login link to Magic.
+
+Click to log in.
+
+http://localhost:8080/realms/magic/login-actions/action-token?key=eyJhbGciOiJIUzUxMiIs...
+```
+
+Open that URL in a **different browser** than the one that asked for it — a second profile,
+or your phone. It works, and that is the design: the link carries an action token rather than
+a session, so the device that starts the login and the device that finishes it do not have to
+match. You land on your `redirect_uri` with the `state` you sent and a fresh code:
+
+```
+http://localhost:9090/callback?state=xyz123&session_state=4g3qrj...&iss=http%3A%2F%2Flocalhost%3A8080%2Frealms%2Fmagic&code=5c281140-...
+```
+
+Exchange it at the token endpoint the usual way, and look inside the access token:
+
+```json
+{
+  "preferred_username": "bob@example.com",
+  "email": "bob@example.com",
+  "email_verified": true,
+  "azp": "webapp",
+  "acr": "1"
+}
+```
+
+`email_verified` is the useful one. Redeeming a link proves control of the mailbox, so the
+extension sets it — a user created by this flow comes out verified, with no separate
+verification mail.
+
+## What is actually in the link
+
+This is the part to read before you decide the feature is finished. Paste the `key` parameter
+into any JWT decoder — no secret required, it is signed, not encrypted:
+
+```json
+{
+  "exp": 1797927412,
+  "iat": 1797841012,
+  "typ": "ext-magic-link",
+  "azp": "webapp",
+  "sub": "8bbb7796-3c61-4942-a88b-c8b294e6bdaa",
+  "eml": "alice@example.com",
+  "rdu": "http://localhost:9090/callback",
+  "state": "xyz123",
+  "rme": false,
+  "ru": true
+}
+```
+
+Three facts fall out of that, measured on a stock install:
+
+| Default | Value | Why it is set that way | When it is wrong for you |
+|---|---|---|---|
+| `exp - iat` | **86400 s (24 h)** | A link mailed at 17:00 still works the next morning | Anything regulated. 10–15 minutes is a normal choice |
+| `ru` (reusable) | **true** | A mail gateway that pre-fetches links to scan them would otherwise burn the link before the user clicks it | A forwarded or leaked mail is a replayable credential for a day |
+| anyone holding the link | reads `eml`, `rdu`, `sub` | It is a standard Keycloak action token | Links end up in proxy logs, referrers and browser history |
+
+Reusable is not a rounding error. Redeeming the same link twice in two separate browsers gave
+two separate sessions, with two different `session_state` values, both valid. The extension's
+own help text is honest about the trade: single use is safer, and single use is what email
+security scanners break.
+
+## Step 5 — Change the defaults
+
+The built-in flow's Magic Link execution ships with no config attached, so it runs on
+defaults. Attach one:
+
+```bash
+EXEC=$(kcadm get 'authentication/flows/magic%20link/executions' -r magic \
+  | jq -r '.[] | select(.providerId=="ext-magic-form") | .id')
+
+kcadm create "authentication/executions/$EXEC/config" -r magic \
+  -s alias=magic-link-config \
+  -s 'config."ext-magic-create-nonexistent-user"=false' \
+  -s 'config."ext-magic-allow-token-reuse"=false' \
+  -s 'config."ext-magic-token-life-span"=600'
+```
+
+| Config key | Console label | Default |
+|---|---|---|
+| `ext-magic-create-nonexistent-user` | Force create user | `true` |
+| `ext-magic-update-profile-action` | Update profile on create | `false` |
+| `ext-magic-update-password-action` | Update password on create | `false` |
+| `ext-magic-allow-token-reuse` | Allow magic link to be reusable | `true` |
+| `ext-magic-token-life-span` | Token lifespan (seconds) | `86400` |
+
+The keys are the raw provider property names, not the console labels, and getting one wrong
+fails quietly. There is a tell, though: read the config back with
+`kcadm get authentication/config/<id> -r magic` and a key the provider does not declare comes
+back as `**********` while a recognised one shows its value. After the change above, a fresh
+link decoded to `exp - iat = 600` and `"ru": false`, and a second redemption of the same link
+returned **"Action expired. Please continue with login now."**
+
+With `ext-magic-create-nonexistent-user` off, submitting an address that belongs to no user
+shows the **same** "Check your email" page as a real address, sends nothing, and creates
+nothing. That is deliberate: the browser flow is not an account-enumeration oracle in either
+configuration.
+
+## Creating links from your own backend
+
+The extension also mounts `POST /realms/{realm}/magic-link`, for invitation mail, onboarding
+sequences and support-driven sign-ins. The caller needs `manage-users`:
+
+```bash
+kcadm create clients -r magic -s clientId=link-service -s enabled=true \
+  -s publicClient=false -s serviceAccountsEnabled=true -s secret=svc-secret
+kcadm add-roles -r magic --uusername service-account-link-service \
+  --cclientid realm-management --rolename manage-users
+```
+
+```bash
+TOKEN=$(curl -sS -X POST \
+  "http://localhost:8080/realms/magic/protocol/openid-connect/token" \
+  -d grant_type=client_credentials -d client_id=link-service \
+  -d client_secret=svc-secret | jq -r .access_token)
+
+curl -sS -X POST "http://localhost:8080/realms/magic/magic-link" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"email":"carol@example.com","client_id":"webapp",
+       "redirect_uri":"http://localhost:9090/callback",
+       "expiration_seconds":900,"force_create":true,
+       "send_email":false,"reusable":false}'
+```
+
+```json
+{
+  "user_id": "13b53f4f-81b4-4312-852f-1290a335fb0d",
+  "link": "http://localhost:8080/realms/magic/login-actions/action-token?key=eyJhbGciOiJIUzUxMiIs...",
+  "sent": false
+}
+```
+
+`send_email: false` hands you the link to deliver yourself — SMS, in-app, your own templated
+mail. These links **skip the authentication flow entirely**: they log the user straight in,
+so no second factor configured on the flow will run. Treat the `manage-users` credential as
+what it is, a key to every account in the realm.
+
+The error cases are specific enough to assert against in tests:
+
+| Request | Response |
+|---|---|
+| No bearer token | `401` `{"error":"HTTP 401 Unauthorized"}` |
+| Token without `manage-users` | `403` `{"error":"can't manager user bob@example.com"}` (sic) |
+| `redirect_uri` not registered on the client | `400` `{"error":"redirectUri https://evil.example.com/ disallowed by client."}` |
+| Unknown email, `force_create: false` | `404` `{"error":"User with email/username nobody@example.com not found, and forceCreate is off."}` |
+
+One more thing worth knowing before you point a single-page app at this: a magic link is an
+*unsolicited* authorization response, so a keycloak-js client that expects `state` and a
+fragment-mode callback will reject it and, since CVE-2026-9689, can fail outright with
+`Invalid parameter: redirect_uri`. Pass both `response_mode` and a `state` matching what your
+client uses; the extension's README has the full matrix.
+
+## Magic Link, continuation, or email OTP?
+
+| | Magic Link | Magic Link continuation | Email OTP |
+|---|---|---|---|
+| Where the session lands | The device that opens the link | The tab that started the login | The tab that started the login |
+| Works across devices | Yes | Yes, with the tab left open | Code retyped by hand |
+| Confirmation prompt | None | **Yes — explicit approve screen** | n/a |
+| Needs JavaScript | No | Yes (polling) | No |
+| Good for | Mail-client-first users, invitations | Desktop login, phone mailbox | Narrow mail clients, link-stripping gateways |
+
+The continuation variant is the interesting one for anyone nervous about the link being
+clickable by whoever reaches it first. The waiting tab polls
+`/realms/{realm}/magic-link-continuation/{sid}/{tid}/status` every 2.5 seconds for
+`{"state":"pending","expires_in":582}`, and the device that opens the link does **not** get
+logged in — it gets a prompt:
+
+> **Approve this sign-in?** Continue only if you just started signing in on another device or
+> tab. If you did not, close this page.
+
+Approving flips the poll to `{"state":"confirmed"}` and the original tab proceeds. That
+consent step is a real phishing control that the plain Magic Link does not have, paid for
+with a browser tab that has to stay open and a default ten-minute window.
+
+To use it, copy the `browser` flow, delete **Username Password Form** and the conditional 2FA
+sub-flow, add `magic-link-continuation-form` to the forms sub-flow, and bind the copy. One
+step is easy to miss: a newly added execution arrives at **Disabled**, so set it to
+*Required* before you bind anything.
+
+## When it breaks
+
+**The user sees "Check your email" and no mail arrives.** The flow reports success whatever
+the relay does. Only the server log knows:
+
+```
+ERROR [org.keycloak.services] KC-SERVICES0029: Failed to send email: org.keycloak.email.EmailException: Non authenticated connect failed
+ERROR [io.phasetwo.keycloak.magic.MagicLink] Failed to send magic link email
+```
+
+Worse, with force-create on the user is still created, so a dead relay quietly fills the realm
+with accounts nobody can reach. Alert on `KC-SERVICES0029`.
+
+**The link opens an "Update Account Information" form instead of signing in.** The
+auto-created user has an email and nothing else, and Keycloak 26's `verify-profile` required
+action makes first and last name mandatory. For a passwordless realm that collects neither,
+drop the requirement:
+
+```bash
+kcadm get users/profile -r magic \
+  | jq '(.attributes[] | select(.name=="firstName" or .name=="lastName")) |= del(.required)' \
+  > profile.json
+
+docker cp profile.json kc:/tmp/profile.json
+kcadm update users/profile -r magic -f /tmp/profile.json
+```
+
+(The `-f` path is read by `kcadm.sh`, which is running inside the container, so the file has
+to get in there first. `-s` flags are host-side and need no copy.)
+
+**A link that has already been used still works.** Expected, with the default reusable
+token: the same link opened in a second browser produced a second, independent session, and
+will keep doing so for 24 hours. Set `ext-magic-allow-token-reuse` to `false` and accept that
+a link-scanning mail gateway may then consume links before their owners click them.
+
+**Typos become users.** `alice@exmaple.com` is a valid-looking address, so force-create makes
+an account for it. Either turn force-create off and register users deliberately, or run a
+scheduled sweep for accounts with no login.
+
+**"We are sorry... Invalid username or password."** On a flow with no password field, this
+is the Magic Link execution sitting at *Disabled* — the authorization endpoint answers `400`
+with Keycloak's generic credential error. Check the execution's requirement before you
+suspect the jar.
+
+## Next steps
+
+- [Build a custom Keycloak authentication flow](/tutorials/authentication/custom-flows/) — the
+  conditional-execution model this page leans on, in full.
+- [Passkeys and WebAuthn in Keycloak](/tutorials/authentication/passkeys-webauthn/) — the
+  passwordless method that *is* in core Keycloak, and is phishing-resistant in a way an
+  emailed link cannot be.
+- [Set up TOTP multi-factor authentication](/tutorials/authentication/totp-mfa/) — if the link
+  is the only factor, this is the second one.
+- [Configure SMTP so Keycloak can send email](/tutorials/authentication/smtp/) — the relay
+  everything here depends on, and how to prove it is really sending.
+- [Keycloak custom authenticator, end to end](/tutorials/extending/custom-authenticator/) —
+  how an authenticator like this one is built, if you need a variant.
+- [Magic links](/docs/authentication/magic-links/) — the console walkthrough, including the
+  screens this page drove from the command line.
+- [One-time passwords](/docs/authentication/otps/) — email and SMS OTP, the other two options
+  in the table above.
+- The extension is [keycloak-magic-link](https://github.com/p2-inc/keycloak-magic-link),
+  source-available under the Elastic License 2.0: free to use, modify and ship inside your own
+  product, but not to resell as a hosted service
+  ([the licensing in full](/docs/introduction/open-source/)).
+- Official reference: Keycloak's own passwordless options are
+  [WebAuthn](https://www.keycloak.org/docs/latest/server_admin/index.html#passwordless-authentication-with-webauthn) and
+  [recovery codes](https://www.keycloak.org/docs/latest/server_admin/index.html#_recovery-codes).
+- More [Keycloak tutorials](/tutorials/) across authentication, authorization and operations.
+- Clean up: `docker rm -f kc mailpit && docker network rm kcnet`.
+
+<ProductionNote />
