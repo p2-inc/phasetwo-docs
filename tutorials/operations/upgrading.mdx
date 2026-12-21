@@ -1,0 +1,428 @@
+---
+id: upgrading
+title: "Upgrade Keycloak Safely"
+description: How to upgrade Keycloak without losing data — the pre-flight check that tells you whether you need downtime, what the schema migration deletes, and why the rollback that appears to work is the dangerous one.
+keywords:
+  - how to upgrade keycloak
+  - upgrading keycloak
+  - keycloak upgrade
+  - keycloak version upgrade
+  - keycloak database migration
+  - keycloak rollback
+  - keycloak versions
+difficulty: intermediate
+time: 60 minutes
+keycloak_version: "26.8.3"
+prerequisites:
+  - Docker
+  - Access to the database behind Keycloak
+  - A Keycloak admin login
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Upgrade Keycloak Safely
+
+**Changing the Keycloak version is the easy part. The database migration that comes with it
+is one-way, and that is what makes an upgrade risky.** Going from 26.6.4 to 26.8.3 on a
+10,000-user realm took **17 seconds of downtime** and applied **49 Liquibase changesets** —
+11 new tables, 40 `ALTER TABLE`s, and four `DELETE FROM` statements that move configuration
+out of rows Keycloak will never put back.
+
+Then the part nobody expects: the old binary **starts cleanly against the migrated schema**.
+No error, no warning, `Bootstrap completed`. Logins work. A realm's display name is silently
+gone. If your rollback plan is "put the old image back", you do not have a rollback plan —
+you have a second outage with no error message attached to it.
+
+This page is the runbook: how to find out in advance whether you need downtime, what the
+migration does to your data, how to upgrade, how to verify, and what an actual rollback
+costs.
+
+:::info Tested against
+
+Keycloak **26.6.4** upgraded to **26.8.3** (`quay.io/keycloak/keycloak`), on **PostgreSQL
+16.16**, two realms, **10,000 users** with password credentials, on a 2-vCPU host with 8 GB
+of RAM. Every timing, log line, exit code and row count below is copied from a run on
+**21 December 2026**. The 26.8.2 → 26.8.3 comparison was run on the same database.
+
+The reference pages are Keycloak's
+[Upgrading Guide](https://www.keycloak.org/docs/latest/upgrading/index.html) and
+[Checking if rolling updates are possible](https://www.keycloak.org/server/update-compatibility).
+They are accurate and you should read them. What they do not give you is a number for any of
+it: how long the migration takes, what it changes, what the old version does if you put it
+back, or which of the three `--optimized` mistakes produces which message. That is the gap
+this page fills.
+
+:::
+
+## The short version
+
+1. **Read the migration changes** for every release between your version and the target, not
+   just the target.
+2. **Run `update-compatibility`** to find out whether this is a rolling update or an outage.
+   The exit code is the answer.
+3. **Take a database dump** and verify it restores. This is your only rollback.
+4. **Rebuild your optimized image** on the new tag. Forgetting this is three different
+   errors, below.
+5. **Stop every old node**, then start one new node and let it migrate the schema alone.
+6. **Verify three things**: the version in the database, the row counts, and a real login.
+
+Steps 3 and 5 are the ones people skip, and they are the two that cannot be fixed afterwards.
+
+## How far behind are you, really?
+
+Ask the database, not the deployment manifest. Keycloak stamps the schema it migrated to in
+`MIGRATION_MODEL`, one row per upgrade:
+
+```sql
+SELECT version, to_timestamp(update_time) AT TIME ZONE 'UTC' AS applied
+FROM migration_model ORDER BY update_time DESC;
+```
+
+```console
+ version |       applied
+---------+---------------------
+ 26.6.4  | 2026-12-21 07:04:57
+```
+
+That is the version that last touched the schema, which is the number the upgrade actually
+cares about. Note `update_time` is in **seconds**, not milliseconds.
+
+Now count what you are crossing. Between 26.6.4 and 26.8.3 the upgrading guide documents
+**11 releases** containing **58 breaking changes**, 82 notable changes, 25 deprecations and
+3 removals. A sample of the breaking ones: the Admin REST API started enforcing an audience
+check, identity provider aliases became immutable, the `view-system` admin role stopped
+existing, and link-only identity providers stopped issuing tokens through token exchange.
+
+None of those are in a release note you will see if you read only the 26.8.3 page. **Read
+every version between yours and the target.** A two-minor jump is eleven release notes, and
+that reading is the real cost of being behind — which is the argument for
+[staying on a supported line in the first place](/blog/keycloak-lts-backport-images/).
+
+## Does this upgrade need downtime?
+
+Do not guess from the version numbers. Since 26.6.0, Keycloak can answer it directly with
+`update-compatibility`: generate metadata on the **old** version and configuration, then
+check that file with the **new** one. The exit code is designed to be read by a pipeline.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Rolling update is possible |
+| 1 | Unexpected error, such as a missing or corrupt metadata file |
+| 2 | Invalid CLI option |
+| 3 | Rolling update not possible — shut the deployment down first |
+| 4 | Rolling update not possible — the `rolling-updates` feature is disabled |
+
+```bash
+# on the old version, with the exact configuration it runs with
+docker run --rm --network kcnet -v /tmp/meta:/meta $ENVS kc-local:26.6.4 \
+  update-compatibility metadata --optimized --file=/meta/kc-26.6.4.json
+
+# on the new version, same configuration
+docker run --rm --network kcnet -v /tmp/meta:/meta $ENVS kc-local:26.8.3 \
+  update-compatibility check --optimized --file=/meta/kc-26.6.4.json
+```
+
+26.6.4 → 26.8.3, a two-minor jump:
+
+```console
+[cacheEmbedded] Provider is compatible.
+[cacheRemote] Provider is compatible.
+[database] Provider is compatible.
+[feature-compatibility] Rolling Update is not available. 'feature-compatibility.login-failures' is incompatible: null -> {"enabled":true,"version":2,"updatePolicy":"SHUTDOWN"}.
+exit 3
+```
+
+26.8.2 → 26.8.3, a patch on the same minor, same database:
+
+```console
+[cacheEmbedded] Provider is compatible.
+[cacheRemote] Provider is compatible.
+[database] Provider is compatible.
+[feature-compatibility] Provider is compatible.
+[jgroupsMtls] Provider is compatible.
+[keycloak] Provider is compatible.
+[OK] Rolling Update is available.
+exit 0
+```
+
+Two things worth taking from that. First, **patch upgrades inside one minor are rolling and
+minor upgrades are not** — zero-downtime patch releases have been on by default since 26.6.0,
+and the `rolling-updates:v2` feature flag older write-ups tell you to set is no longer
+required. Second, the failing check **names the reason**: persistent login failures
+([brute force state](/docs/security/tokens-and-sessions/) moved into the database) carry
+`updatePolicy: SHUTDOWN`, so no amount of load balancer configuration makes this one roll.
+Note the check short-circuits — the minor run never reached the `[keycloak]` line, so fixing
+one incompatibility can reveal another.
+
+Three caveats the exit code will not tell you:
+
+- **Pass the same configuration to both commands.** Every environment variable and CLI
+  argument. Omit one and the metadata is incomplete, and the answer is wrong in the
+  direction that costs you.
+- **A rolling update needs at least two nodes**, updated one at a time, waiting for the new
+  node's start-up probe before the next. That probe is on the **management port**:
+  `:9000/health/started`. On `:8080` it is a 404.
+- **Enable sticky sessions** on the load balancer during a rolling patch, or users bounce
+  between versions and get asked to reload the admin console.
+
+## What the migration does to your database
+
+You can read it before you run it. The `manual` migration strategy writes the SQL and
+refuses to start:
+
+```bash
+docker run --rm --network kcnet -v /tmp/meta:/meta $ENVS kc-local:26.8.3 start --optimized \
+  --spi-connections-jpa--quarkus--migration-strategy=manual \
+  --spi-connections-jpa--quarkus--migration-export=/meta/keycloak-database-update.sql
+```
+
+```console
+INFO  [...QuarkusJpaUpdaterProvider] Updating database. Using changelog META-INF/jpa-changelog-master.xml
+ERROR [...ExecutionExceptionHandler] ERROR: Failed to start server in (production) mode
+ERROR [...ExecutionExceptionHandler] ERROR: Database not up-to-date, please migrate database with /meta/keycloak-database-update.sql
+exit 1
+```
+
+It exits **1**, not 0. A CI job that treats a non-zero exit as a failed deploy will call this
+broken; it is not. For 26.6.4 → 26.8.3 the file is 40 KB and 353 lines:
+
+| Statement | Count |
+|---|---|
+| `INSERT INTO` (Liquibase bookkeeping) | 49 |
+| `ALTER TABLE` | 40 |
+| `CREATE INDEX` | 27 |
+| `CREATE TABLE` | 11 |
+| `DROP INDEX` | 7 |
+| `DELETE FROM` | 4 |
+| `UPDATE` | 3 |
+
+Those last seven are the reason this is not reversible. One example, in full:
+
+```sql
+-- Changeset META-INF/jpa-changelog-26.7.0.xml::26.7.0-45292-realm-display-name-migrate-data
+UPDATE public.REALM SET DISPLAY_NAME = (
+    SELECT VALUE FROM public.REALM_ATTRIBUTE
+    WHERE REALM_ID = public.REALM.ID AND NAME = 'displayName');
+
+-- Changeset META-INF/jpa-changelog-26.7.0.xml::26.7.0-45292-realm-display-name-remove-attribute
+DELETE FROM public.REALM_ATTRIBUTE WHERE NAME = 'displayName';
+```
+
+The realm display name moves from an attribute row to a column, and the attribute row is
+deleted. 26.8.0 does the same shape of thing to organization identity provider config,
+dropping `kc.org.domain`, `kc.org.excluded.domains` and
+`kc.org.broker.redirect.mode.email-matches` outright. Code that reads the old location after
+that finds nothing — which is exactly what happens in the rollback section below.
+
+Two warnings about the generated file. It carries five of these, verbatim:
+
+```console
+-- WARNING The following SQL may change each run and therefore is possibly incorrect and/or invalid:
+```
+
+Those mark data-migration changesets whose SQL is generated from the current contents of your
+database. Review the file, by all means — that is what it is for — but do not treat it as an
+artifact you can generate on a staging copy and apply unchanged to production weeks later.
+
+And it is **not the whole upgrade**. Applying the SQL leaves the schema correct and the data
+model stale; the per-realm model migration still runs on the first start of the new version.
+You can see both phases in the log below.
+
+## Run it
+
+Stop every old node first. On a minor upgrade this is not optional — two versions against one
+schema is how you get a corrupt realm, not a rolling update.
+
+```bash
+pg_dump -U kc -Fc -d keycloak -f /backup/keycloak-pre-26.8.3.dump   # 0.277s, 2.3 MB
+docker stop kc-old
+docker run -d --name kc --memory 1536m ... kc-local:26.8.3 start --optimized
+```
+
+The log, with the two phases marked:
+
+```console
+07:32:14,914 INFO  [io.quarkus] Keycloak 26.8.3 on JVM (powered by Quarkus 3.40.2) started in 4.097s
+07:32:15,919 INFO  [...QuarkusJpaUpdaterProvider] Updating database. Using changelog META-INF/jpa-changelog-master.xml
+07:32:20,858 INFO  [...DefaultMigrationManager] Migrating older model to 26.7.0
+07:32:22,729 INFO  [...DefaultMigrationManager] Migrating older model to 26.8.0
+07:32:22,745 INFO  [...DefaultMigrationManager] Migrating older model to 26.8.2
+07:32:22,874 INFO  [...DefaultMigrationManager] Migrating older model to 26.8.3
+07:32:23,185 INFO  [...KeycloakApplication] Bootstrap completed in 8.395000 seconds
+```
+
+**Schema migration: 4.9 seconds. Model migration: 2.0 seconds. Stop to healthy: 17 seconds.**
+Reproduced twice on the same database. Two things scale that number and neither is user
+count: the number of releases you are crossing (the model migration steps through every one),
+and index creation on large tables.
+
+On the second point, know the threshold before you plan the window. Keycloak **skips index
+creation on tables with more than 300,000 rows** during schema migration, then creates them in
+the background after startup on databases that support non-blocking index creation —
+PostgreSQL, Oracle Enterprise, MySQL/MariaDB, and SQL Server Enterprise, Developer or Azure
+editions. Elsewhere it logs the SQL for you to run by hand. The threshold is
+`--spi-connections-liquibase--quarkus--index-creation-threshold`, and `0` disables the
+skipping entirely. Separately, the whole migration runs under a **30-minute** transaction
+timeout; raise it with `--transaction-setup-timeout=60m` if you have reason to think you will
+need it. Neither applies at this data size, so neither was measured here.
+
+One more thing you lose at the stop, regardless of how fast the restart is: unless
+`persistent-user-sessions` is enabled, every online session except offline sessions is gone
+and those users log in again. It has been on by default since 26.0, and disabling it is
+deprecated as of 26.8. In-flight authentications — anyone mid-login, mid-password-reset — are
+lost either way, because authentication sessions live in the cache.
+
+## Verify, with three checks and not one
+
+"It started" is not verification. The schema migration can succeed while a breaking change
+has quietly broken a client.
+
+```sql
+SELECT version, to_timestamp(update_time) AT TIME ZONE 'UTC' AS applied
+FROM migration_model ORDER BY update_time DESC;
+```
+
+```console
+ version |       applied
+---------+---------------------
+ 26.8.3  | 2026-12-21 07:32:22
+ 26.6.4  | 2026-12-21 07:04:57
+```
+
+```console
+== row counts, before -> after ==
+users            10001 -> 10001
+tables              90 ->   101   (+11)
+changelog rows     188 ->   237   (+49, one per changeset)
+```
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" \
+  -X POST http://kc:8080/realms/acme/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=webapp -d username=user5 -d "password=$PW"
+```
+
+```console
+200
+```
+
+Row counts alone would have passed on a database where every password hash had been mangled.
+The token request is what makes it a test. Run the same three against a restored copy of your
+dump *before* the real upgrade, and you have rehearsed both the upgrade and the rollback.
+
+## The rollback that looks like it worked
+
+This is the part to take seriously. Put 26.6.4 back against the 26.8.3 schema and it starts:
+
+```console
+07:21:01,310 INFO  [io.quarkus] Keycloak 26.6.4 on JVM (powered by Quarkus 3.33.2.1) started in 3.842s
+07:21:22,715 INFO  [...KeycloakApplication] Bootstrap completed in 21.468000 seconds
+```
+
+No error. No warning. Thirty-three lines of log, none of them about the schema. Then:
+
+```console
+user token on rolled-back 26.6.4:   HTTP 200
+users via Admin API:                10000
+master realm displayName:           None      <-- was "Keycloak"
+```
+
+Logins work. The user count is right. The display name is gone, because 26.6.4 reads it from
+`REALM_ATTRIBUTE` and the 26.7.0 changeset deleted that row. Everything the newer schema moved
+is invisible to the older code in exactly this way, and nothing tells you. A realm display
+name is the harmless end of that list; organization identity provider routing is not.
+
+**The only rollback is restore the dump, then start the old binary.** On this database:
+
+```console
+DROP DATABASE / CREATE DATABASE / pg_restore -j 2       14.884s
+version in migration_model                              26.6.4
+changelog rows                                          188
+tables                                                   90
+master realm displayName                                "Keycloak"
+user token against restored copy                        HTTP 200
+```
+
+Fifteen seconds to restore what the dump took 0.277 seconds to take. Your numbers will be
+larger; take and restore the dump before you need it, and see
+[Back up and restore Keycloak](/tutorials/operations/backup-restore/) for why the realm export
+is not a substitute for it.
+
+## The `--optimized` rebuild people forget
+
+A production Keycloak is built once and started with `--optimized`, so build-time options are
+baked into the image instead of being recomputed on every start. An upgrade means **a new base
+tag and a new build**, and skipping either produces a different failure:
+
+| What you did | What you get |
+|---|---|
+| New tag, never ran `kc.sh build`, started with `--optimized` | `The '--optimized' flag was used for first ever server start. Please don't use this flag for the first startup or use 'kc.sh build' to build the server first.` — exit **2** |
+| Started `--optimized` with a build-time option that differs from the baked one | `The following build time options have values that differ from what is persisted - the new values will NOT be used until another build is run: kc.features` — exit **2**, refuses to start |
+| Dropped `--optimized` to make it go away | `Changes detected in configuration. Updating the server image.` — it starts, having rebuilt itself inside your upgrade window, every time the pod restarts |
+
+All three are loud, which is the good news. Rebuild properly instead:
+
+```dockerfile
+FROM quay.io/keycloak/keycloak:26.8.3
+ENV KC_DB=postgres
+ENV KC_HEALTH_ENABLED=true
+ENV KC_METRICS_ENABLED=true
+RUN /opt/keycloak/bin/kc.sh build
+```
+
+`kc.sh build` took **10–11 seconds** across three runs here. It belongs in your image pipeline,
+not in the restart path of a server that is already behind.
+
+## Pre-flight checklist
+
+| Check | How |
+|---|---|
+| Which schema version am I actually on | `SELECT version FROM migration_model ORDER BY update_time DESC` |
+| What breaks between here and there | Every release note in between, not just the target's |
+| Rolling or outage | `update-compatibility check`, read the exit code |
+| What the migration will do | `migration-strategy=manual`, read the generated SQL |
+| Can I get back | Restore the dump onto a scratch database and get an HTTP 200 out of it |
+| Is the new image built | `kc.sh build` on the new tag, in the image, before the window |
+| Themes and provider JARs | They live on the filesystem, not in the database. Rebuild them against the new version |
+| Window size | Model migration steps through every release; index creation skips above 300,000 rows |
+
+## Named failure modes
+
+- **Two versions against one schema.** A minor upgrade rolled node by node, because the
+  deployment's update strategy was never changed from the patch-upgrade default. Stop every
+  old node first, or let the Operator's `Auto` strategy decide — it runs the same check.
+- **The old image started, so we rolled back.** It started. It is not rolled back. See above.
+- **"Database not up-to-date" in CI.** The `manual` strategy exits 1 by design after writing
+  the SQL. Your pipeline needs to expect that, or it will report a successful upgrade step as
+  a failure and a failed one as success depending on which way it is wired.
+- **The staging SQL no longer matches production.** Five changesets generate SQL from the
+  current contents of the database and say so in a comment. Regenerate against the database
+  you are about to migrate.
+- **The login page is unstyled after the upgrade.** Themes and provider JARs are filesystem
+  artifacts and are not carried by the database migration. They also have to compile against
+  the new version.
+- **Everyone was logged out.** Expected on a recreate update unless `persistent-user-sessions`
+  is on. Anyone mid-login is logged out regardless.
+- **The upgrade succeeded and one client broke.** Something in those 58 breaking changes
+  applied to you. This is what the pre-production run is for, and why the verification step
+  ends with a real token request rather than a row count.
+
+## Next steps
+
+- [Back up and restore Keycloak](/tutorials/operations/backup-restore/) — the dump this
+  runbook depends on, and why the realm export is not it.
+- [Keycloak configuration as code with Terraform](/tutorials/operations/config-as-code/) —
+  realm configuration you can reapply is configuration an upgrade cannot lose.
+- [Deploy Keycloak on Kubernetes with the Operator](/tutorials/operations/kubernetes-operator/)
+  — where the `Auto` update strategy runs this same compatibility check for you.
+- [Keycloak session timeouts](/tutorials/sessions/timeouts/) — what `persistent-user-sessions`
+  is protecting, and what a restart costs without it.
+- [Keycloak LTS: the security backports nobody publishes](/blog/keycloak-lts-backport-images/)
+  — why "we will upgrade later" gets expensive, and what the supported lines actually are.
+- More [Keycloak tutorials](/tutorials/).
+- Official reference: the
+  [Upgrading Guide](https://www.keycloak.org/docs/latest/upgrading/index.html) and
+  [Checking if rolling updates are possible](https://www.keycloak.org/server/update-compatibility).
+
+<ProductionNote />

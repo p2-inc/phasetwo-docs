@@ -174,6 +174,7 @@ module.exports = {
         "operations/reverse-proxy",
         "operations/config-as-code",
         "operations/backup-restore",
+        "operations/upgrading",
       ],
     },
   ],
