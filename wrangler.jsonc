@@ -5,6 +5,10 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "phasetwo-docs",
   "compatibility_date": "2026-11-01",
+  // Serve the site only from phasetwo.io, not a *.workers.dev URL. Wrangler turns that URL on when this is unset.
+  "workers_dev": false,
+  // Keep preview URLs for pull-request previews.
+  "preview_urls": true,
   "assets": {
     "directory": "./build",
     // Docusaurus builds with trailingSlash: true, so /docs/foo is served from
