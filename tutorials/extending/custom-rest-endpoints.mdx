@@ -1,0 +1,610 @@
+---
+id: custom-rest-endpoints
+title: "Keycloak Custom REST Endpoints, Done Properly"
+description: Add a REST endpoint to Keycloak with RealmResourceProvider. The URL you get, the names you cannot use, and why the endpoint is open to the internet until you authenticate it.
+keywords:
+  - keycloak custom rest endpoint
+  - RealmResourceProvider
+  - keycloak custom api
+  - keycloak rest extension
+  - keycloak realm resource provider
+  - keycloak endpoint authentication
+difficulty: intermediate
+time: 50 minutes
+keycloak_version: "26.8.3"
+prerequisites:
+  - Docker
+  - JDK 21 and Maven
+  - A Keycloak admin login
+  - Comfort packaging a provider jar
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak Custom REST Endpoints, Done Properly
+
+A **Keycloak custom REST endpoint** is two interfaces and a JAX-RS class:
+
+1. A `RealmResourceProviderFactory` whose `getId()` returns the path segment you want.
+2. A `RealmResourceProvider` whose `getResource()` returns a plain JAX-RS resource object.
+3. The usual `META-INF/services` file and a jar in `providers/`, as with any SPI.
+
+Your endpoint is then served at **`/realms/{realm}/{factory-id}`** — in every realm on the
+server, including `master` — and it is **completely unauthenticated until you authenticate
+it yourself**. There is no annotation, no realm setting and no admin-console switch that
+secures it. That is the single most expensive thing to learn late, so it is the section after
+next.
+
+:::info Tested against
+
+Keycloak **26.8.3** (`quay.io/keycloak/keycloak:26.8.3`, `start-dev`, H2 dev database, single
+container), built with Temurin JDK 25 targeting release 21, Maven 3.9.15. Every status line,
+JSON body and log line below is copied from a real run on 2026-12-21. The official
+[Server Developer Guide — Add custom REST endpoints](https://www.keycloak.org/docs/latest/server_development/index.html#_extensions_rest)
+is the reference for the interfaces. It is about 200 words long, and it does not say what URL
+your endpoint gets, how to authenticate it, what happens to a browser calling it, or what a
+thrown exception does to writes you already made. That is what this page is.
+
+:::
+
+## What you'll build
+
+A **teams API**: a small, scoped REST surface over Keycloak groups that you can hand to an
+application without giving it admin-API credentials.
+
+| Method | Path | Does |
+|---|---|---|
+| `GET` | `/realms/demo/teams` | List top-level groups as teams |
+| `GET` | `/realms/demo/teams/{teamId}/members` | List a team's members |
+| `PUT` | `/realms/demo/teams/{teamId}/members/{userId}` | Add a member |
+| `DELETE` | `/realms/demo/teams/{teamId}/members/{userId}` | Remove a member |
+
+It is the same shape as a production one. The open-source
+[keycloak-orgs](https://github.com/p2-inc/keycloak-orgs) extension serves
+`/realms/{realm}/orgs` from exactly these classes, and the auth and CORS handling below is
+the version of its
+[`AbstractAdminResource`](https://github.com/p2-inc/keycloak-orgs/blob/main/src/main/java/io/phasetwo/service/resource/AbstractAdminResource.java)
+you can read in an afternoon.
+
+## The URL you get, and the names you cannot have
+
+The factory id is the path segment. Nothing else configures it:
+
+```
+/realms/{realm}/{factory-id}/...
+```
+
+`RealmsResource` matches a handful of fixed segments **before** it falls through to the
+`{extension}` template that finds your provider. On 26.8.3 the reserved segments are:
+
+| Reserved under `/realms/{realm}/` | Owned by |
+|---|---|
+| `account` | Account console |
+| `authz` | Authorization services |
+| `broker` | Identity brokering |
+| `clients`, `clients-managements`, `clients-registrations` | Client redirect, adapter management, dynamic registration |
+| `login-actions` | Login flows |
+| `protocol` | OIDC and SAML endpoints |
+| `.well-known` | Discovery documents |
+
+A provider id that collides with one of those is **silently unreachable**. Deploying a
+provider with `getId()` returning `account` logs no warning at all, and
+`GET /realms/demo/account` keeps returning the account console's HTML. The provider loads
+fine; it simply never gets a request.
+
+Two ids are also already taken by shipped providers. Ask the running server:
+
+```bash
+docker exec kc /opt/keycloak/bin/kcadm.sh get serverinfo \
+  | jq '.providers["realm-restapi-extension"]'
+```
+
+```json
+{
+  "internal": true,
+  "providers": {
+    "scim": { "order": 0 },
+    "teams": { "order": 0 },
+    "device": { "order": 0 }
+  }
+}
+```
+
+`scim` is Keycloak's own [SCIM API](/tutorials/scim/getting-started/), `device` is the device
+authorization grant, and `teams` is the provider from this page. That query is also the
+fastest way to prove your jar loaded — if your id is not in that list, nothing below will
+work and the problem is packaging, not routing.
+
+## The three classes
+
+The factory is boilerplate with one meaningful line, the id:
+
+```java title="src/main/java/io/example/keycloak/TeamsResourceProviderFactory.java"
+package io.example.keycloak;
+
+import org.keycloak.Config;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.services.resource.RealmResourceProvider;
+import org.keycloak.services.resource.RealmResourceProviderFactory;
+
+public class TeamsResourceProviderFactory implements RealmResourceProviderFactory {
+
+  public static final String ID = "teams";
+
+  @Override
+  public String getId() {
+    return ID;
+  }
+
+  @Override
+  public RealmResourceProvider create(KeycloakSession session) {
+    return new TeamsResourceProvider(session);
+  }
+
+  @Override
+  public void init(Config.Scope config) {}
+
+  @Override
+  public void postInit(KeycloakSessionFactory factory) {}
+
+  @Override
+  public void close() {}
+}
+```
+
+The provider is where every per-request decision has to happen, because `getResource()` is
+called once per request with that request's `KeycloakSession`:
+
+```java title="src/main/java/io/example/keycloak/TeamsResourceProvider.java"
+package io.example.keycloak;
+
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.services.resource.RealmResourceProvider;
+
+public class TeamsResourceProvider implements RealmResourceProvider {
+
+  private final KeycloakSession session;
+
+  public TeamsResourceProvider(KeycloakSession session) {
+    this.session = session;
+  }
+
+  @Override
+  public Object getResource() {
+    String method = session.getContext().getHttpRequest().getHttpMethod();
+    if ("OPTIONS".equals(method)) {
+      return new CorsPreflightResource();
+    }
+    return new TeamsResource(session);
+  }
+
+  @Override
+  public void close() {}
+}
+```
+
+The `OPTIONS` branch is explained under [CORS](#what-the-browser-needs-that-curl-doesnt).
+`getResource()` is also the only place you can scope the endpoint to one realm — it is
+registered for all of them. Returning a 404 for the rest takes three lines:
+
+```java
+if (!"demo".equals(session.getContext().getRealm().getName())) {
+  throw new NotFoundException();
+}
+```
+
+With that in place `GET /realms/master/teams` answers `{"error":"HTTP 404 Not Found"}` while
+`/realms/demo/teams` keeps working — the endpoint stops existing everywhere you did not mean
+it to, rather than merely refusing to answer.
+
+Declare the factory the same way as any other provider:
+
+```text title="src/main/resources/META-INF/services/org.keycloak.services.resource.RealmResourceProviderFactory"
+io.example.keycloak.TeamsResourceProviderFactory
+```
+
+The dependencies are all `provided` — `keycloak-core`, `keycloak-server-spi`,
+`keycloak-server-spi-private` (where `Cors` lives), `keycloak-services` (where the auth
+manager lives) and `jakarta.ws.rs-api`:
+
+```xml title="pom.xml (excerpt)"
+<properties>
+  <keycloak.version>26.8.3</keycloak.version>
+  <maven.compiler.release>21</maven.compiler.release>
+</properties>
+
+<dependencies>
+  <dependency>
+    <groupId>org.keycloak</groupId>
+    <artifactId>keycloak-server-spi-private</artifactId>
+    <version>${keycloak.version}</version>
+    <scope>provided</scope>
+  </dependency>
+  <dependency>
+    <groupId>org.keycloak</groupId>
+    <artifactId>keycloak-services</artifactId>
+    <version>${keycloak.version}</version>
+    <scope>provided</scope>
+  </dependency>
+  <!-- keycloak-core, keycloak-server-spi, jakarta.ws.rs-api, same shape -->
+</dependencies>
+```
+
+Build, copy, restart — the packaging loop is the same one as
+[your first SPI](/tutorials/extending/first-spi/), including the rebuild on start:
+
+```bash
+mvn -q package
+docker cp target/realm-rest-1.0.0.jar kc:/opt/keycloak/providers/
+docker restart kc
+```
+
+The confirmation in the log is a warning, and it is the good outcome:
+
+```
+WARN  [org.keycloak.services] (build-5) KC-SERVICES0047: teams
+(io.example.keycloak.TeamsResourceProviderFactory) is implementing the internal SPI
+realm-restapi-extension. This SPI is internal and may change without notice
+```
+
+"Internal" is honest rather than alarming: it means this interface can change in a minor
+release, so pin the Keycloak version in your build and re-test on upgrade.
+
+## Your endpoint is public until you make it private
+
+Here is the first version of the resource — no authentication, because nothing asked for
+any:
+
+```java
+@GET
+@Path("")
+@Produces(MediaType.APPLICATION_JSON)
+public List<Team> list() {
+  return session.groups().getTopLevelGroupsStream(realm)
+      .map(g -> new Team(g.getId(), g.getName()))
+      .toList();
+}
+```
+
+Called with no token, no cookie and no client:
+
+```bash
+curl -s http://localhost:8080/realms/demo/teams
+```
+
+```json
+[{"id":"93389db3-bc9e-4a91-88ea-a0efe2400a19","name":"billing"},
+ {"id":"8065419d-b57e-4c01-9bb7-307f5ddbc585","name":"platform"}]
+```
+
+That is `200 OK` to an anonymous caller on the same hostname that serves your login pages.
+Keycloak applies none of its admin authorization to your resource; it hands you the request
+and gets out of the way. Every custom endpoint starts here, and the ones that stay here leak.
+
+Authentication is roughly fifteen lines. Pull the bearer token out of the header, verify it
+with Keycloak's own authenticator, then check a role:
+
+```java title="src/main/java/io/example/keycloak/Auth.java"
+package io.example.keycloak;
+
+import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.NotAuthorizedException;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
+import org.keycloak.services.managers.AppAuthManager;
+import org.keycloak.services.managers.AuthenticationManager;
+
+public final class Auth {
+
+  private Auth() {}
+
+  public static AuthenticationManager.AuthResult require(KeycloakSession session, String role) {
+    RealmModel realm = session.getContext().getRealm();
+    String tokenString =
+        AppAuthManager.extractAuthorizationHeaderToken(session.getContext().getRequestHeaders());
+    if (tokenString == null) {
+      throw new NotAuthorizedException("Bearer");
+    }
+    AuthenticationManager.AuthResult result =
+        new AppAuthManager.BearerTokenAuthenticator(session)
+            .setRealm(realm)
+            .setTokenString(tokenString)
+            .setUriInfo(session.getContext().getUri())
+            .setConnection(session.getContext().getConnection())
+            .setHeaders(session.getContext().getRequestHeaders())
+            .authenticate();
+    if (result == null) {
+      throw new NotAuthorizedException("Bearer");
+    }
+    var realmAccess = result.getToken().getRealmAccess();
+    if (realmAccess == null || !realmAccess.isUserInRole(role)) {
+      throw new ForbiddenException("Requires realm role " + role);
+    }
+    return result;
+  }
+}
+```
+
+Use `BearerTokenAuthenticator` rather than decoding the JWT yourself. It checks signature,
+expiry, issuer, the session behind the token and — on 26.x — the DPoP proof for a
+sender-constrained token. Reading the claims with `JWSInput` and trusting them, which is the
+shortcut every first draft takes, accepts a DPoP-bound token as a plain bearer token and
+accepts a token the server has already revoked.
+
+Call it from the resource's constructor, so no method can forget:
+
+```java
+public TeamsResource(KeycloakSession session) {
+  this.session = session;
+  this.realm = session.getContext().getRealm();
+  AuthenticationManager.AuthResult auth = Auth.require(session, ROLE);
+  Cors.builder()
+      .auth()
+      .allowedMethods("GET", "PUT", "DELETE")
+      .checkAllowedOrigins(auth.getToken())
+      .add();
+}
+```
+
+Three requests, three answers:
+
+```bash
+# no token
+curl -s -i http://localhost:8080/realms/demo/teams | head -1
+HTTP/1.1 401 Unauthorized
+{"error":"HTTP 401 Unauthorized"}
+
+# token from a service account without the role
+HTTP/1.1 403 Forbidden
+{"error":"Requires realm role team-admin"}
+
+# token from a service account with team-admin
+HTTP/1.1 200 OK
+[{"id":"93389db3-...","name":"billing"},{"id":"8065419d-...","name":"platform"}]
+```
+
+Two details worth knowing before you debug a support ticket with them. The `401` body is
+generic — the message you passed to `NotAuthorizedException` is discarded, so you cannot
+signal *why* a token failed and you do not have to worry about leaking it. The `403` body is
+your own message, verbatim; it is useful for operators and it is visible to anyone holding
+any valid token, so keep it about policy and not about data.
+
+A realm role is the simplest honest check. If what you actually want is "whoever may already
+administer this realm", reuse Keycloak's own evaluation rather than inventing a parallel
+model: `Permissions.evaluator(session, realm, adminRealm, auth)` gives you the same
+`AdminPermissionEvaluator` the admin REST API uses, and
+[fine-grained admin permissions](/tutorials/admin/fine-grained-permissions-v2/) then apply to
+your endpoint too. The wiring is fiddly, and keycloak-orgs'
+[`AbstractAdminResource`](https://github.com/p2-inc/keycloak-orgs/blob/main/src/main/java/io/phasetwo/service/resource/AbstractAdminResource.java)
+is a working version to copy from.
+
+The token itself comes from an ordinary
+[service account](/tutorials/clients/service-accounts/):
+
+```bash
+curl -s -d grant_type=client_credentials -d client_id=team-console \
+  -d client_secret=secret \
+  http://localhost:8080/realms/demo/protocol/openid-connect/token
+```
+
+## Sub-resources: one locator, no routing code
+
+A method with a `@Path` and no HTTP verb is a **sub-resource locator**: it returns another
+object and JAX-RS continues matching against it. That is how you get a nested API without
+writing a router, and it is where lookups and their 404s belong:
+
+```java title="src/main/java/io/example/keycloak/TeamsResource.java (excerpt)"
+@Path("{teamId}")
+public TeamResource team(@PathParam("teamId") String teamId) {
+  GroupModel group = session.groups().getGroupById(realm, teamId);
+  if (group == null || group.getParentId() != null) {
+    throw new NotFoundException("No team " + teamId);
+  }
+  return new TeamResource(session, group);
+}
+```
+
+The returned object is a normal class, constructed by you, with the already-resolved
+`GroupModel` handed to it:
+
+```java title="src/main/java/io/example/keycloak/TeamResource.java (excerpt)"
+public record Member(String id, String username, String email) {}
+
+@GET
+@Path("members")
+@Produces(MediaType.APPLICATION_JSON)
+public List<Member> members() {
+  return session.users().getGroupMembersStream(realm, team)
+      .map(u -> new Member(u.getId(), u.getUsername(), u.getEmail()))
+      .toList();
+}
+
+@PUT
+@Path("members/{userId}")
+public Response addMember(@PathParam("userId") String userId) {
+  UserModel user = session.users().getUserById(realm, userId);
+  if (user == null) {
+    throw new NotFoundException("No user " + userId);
+  }
+  user.joinGroup(team);
+  return Response.noContent().build();
+}
+```
+
+Note what is absent: no `EntityManager`, no transaction annotation, no flush. `joinGroup` on
+the model is the write.
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8080/realms/demo/teams/$TEAM/members/$ALICE" -o /dev/null -w "%{http_code}\n"
+204
+
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8080/realms/demo/teams/$TEAM/members"
+[{"id":"23ffe34b-...","username":"alice","email":"alice@example.com"}]
+
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8080/realms/demo/teams/nope/members"
+{"error":"No team nope"}
+```
+
+Java records serialize straight to JSON, and a thrown `NotFoundException` with a message
+becomes `404` with that message in an `error` field. For anything structured, Keycloak's
+`ErrorResponse.error("message", Status.BAD_REQUEST)` produces the same body shape the rest of
+the admin API returns, which is what a client's error handling already expects.
+
+## What the browser needs that curl doesn't
+
+Everything above works from curl and fails from a browser. Two separate reasons, and the
+first one looks like an authentication bug.
+
+A CORS **preflight** is an `OPTIONS` request that deliberately carries **no** `Authorization`
+header. It therefore reaches your resource, fails your token check, and returns `401` — so
+the browser never sends the real request, and your logs show an unauthenticated call you did
+not make. The fix is to answer preflights before authentication, which is why
+`getResource()` branches on the method:
+
+```java title="src/main/java/io/example/keycloak/CorsPreflightResource.java"
+public class CorsPreflightResource {
+
+  @OPTIONS
+  @Path("{any:.*}")
+  public Response preflight() {
+    return Cors.builder()
+        .preflight()
+        .allowedMethods("GET", "PUT", "DELETE", "OPTIONS")
+        .auth()
+        .add(Response.ok());
+  }
+}
+```
+
+```bash
+curl -s -i -X OPTIONS -H "Origin: https://app.example.com" \
+  -H "Access-Control-Request-Method: GET" http://localhost:8080/realms/demo/teams
+```
+
+```
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: DELETE, GET, OPTIONS, PUT
+Access-Control-Allow-Credentials: true
+Access-Control-Allow-Headers: Origin, Accept, X-Requested-With, Access-Control-Request-Method,
+  Access-Control-Request-Headers, DPoP, Content-Type, Authorization
+Access-Control-Max-Age: 3600
+```
+
+The second reason is that a passing preflight does not put CORS headers on the **real**
+response. Without the `Cors.builder()` call in the constructor, `GET` with an `Origin` header
+returns `200 OK` and no `Access-Control-Allow-Origin` — the request reaches the server, the
+work happens, and the browser throws the response away. With it:
+
+```
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Credentials: true
+```
+
+`checkAllowedOrigins(auth.getToken())` validates against the **Web origins** configured on
+the client the token came from, so the allowed list is realm configuration rather than
+something compiled into your jar. An origin that is not on it does not merely lose a header:
+
+```bash
+curl -s -H "Origin: https://evil.example.com" -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8080/realms/demo/teams
+{"error":"Invalid origin"}   # HTTP 403
+```
+
+## The transaction you didn't know you were in
+
+Keycloak runs **one transaction per request** and commits it when your method returns. You
+are inside it the whole time, which has two consequences worth proving rather than trusting.
+
+First, an exception that escapes your method rolls the whole request back. Add a method that
+joins a user to a group and then throws:
+
+```java
+user.joinGroup(team);
+throw new RuntimeException("boom after write");
+```
+
+The call returns `500`, and the member list afterwards is unchanged — the `joinGroup` is
+gone. Throwing `NotFoundException` instead returns `404` and rolls back exactly the same way.
+A validation failure discovered halfway through a multi-step write does not leave half of it
+behind, as long as you throw rather than return.
+
+Second, the endpoint must be **blocking**. The official guide is explicit: no `AsyncResponse`,
+no `CompletableFuture`, no `CompletionStage`, because the transaction is tied to the request
+thread and a response produced on another thread outlives it. If you need to call a slow
+third party, do it before you touch any model object, or hand the work to something outside
+the request.
+
+Scoping follows the same lifecycle. The **factory** is created once per server and is shared
+across every request, so anything you cache on it must be immutable or thread-safe; the
+**provider** and everything it builds are per request, so the `KeycloakSession` you were
+handed is only valid until your method returns. Storing it in a static field is the version
+of this mistake that survives testing and fails under load.
+
+## What the docs ask for that 26.8.3 does not need
+
+The server developer guide states that your JAX-RS resource is recognized only if you add an
+empty `META-INF/beans.xml` and annotate the class with `jakarta.ws.rs.ext.Provider`. On
+26.8.3, neither is true for a resource returned by `getResource()`: every endpoint on this
+page was built and served with no `beans.xml` in the jar and no `@Provider` annotation
+anywhere. keycloak-orgs ships the same way.
+
+Adding the empty `beans.xml` costs nothing and makes the jar a CDI bean archive, which is
+what the paragraph is really about — it matters if you also install JAX-RS filters or
+interceptors, which the same guide notes are not officially supported. The annotation is not
+needed for a resource object. Test your own build rather than assuming either way: this is
+exactly the kind of detail that changes between majors.
+
+## When it goes wrong
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `404` on your path, jar definitely deployed | Factory id collides with a reserved segment (`account`, `protocol`, `broker`, …) or with `scim`/`device` | Rename the id; check `serverinfo` for `realm-restapi-extension` |
+| `404`, and your id is not in `serverinfo` | The `META-INF/services` file is missing, misnamed, or names the wrong class | Same packaging check as [any SPI](/tutorials/extending/first-spi/) |
+| Endpoint answers in realms you never intended | Providers are registered for every realm | Gate on the realm name in `getResource()` |
+| `401` on `OPTIONS` requests from a browser | The preflight carries no `Authorization` header | Dispatch `OPTIONS` to a preflight resource before authenticating |
+| `200` in the network tab, error in the console | No CORS headers on the real response | `Cors.builder()…add()` in the resource constructor |
+| `403 {"error":"Invalid origin"}` | Calling origin is not in the client's **Web origins** | Realm config, not code |
+| A write "didn't happen" after an error response | The request transaction rolled back | Expected; validate before writing, or catch and handle |
+| Worked on 26.7, fails on 26.8 | `realm-restapi-extension` is an internal SPI | Pin the Keycloak version in the build; re-test on upgrade |
+
+## When not to write one
+
+| You want to | Use instead |
+|---|---|
+| Ordinary realm, user or client administration | The [Admin REST API](https://www.keycloak.org/docs-api/latest/rest-api/index.html), with a service account |
+| To let customer admins manage their own slice | [Delegated administration](/tutorials/admin/delegated-administration/) and [fine-grained admin permissions](/tutorials/admin/fine-grained-permissions-v2/) |
+| To provision users from an IdP or HR system | [SCIM](/tutorials/scim/getting-started/), already served at `/realms/{realm}/scim` |
+| To push what happened to another system | An [event listener](/tutorials/extending/event-listener/) |
+| To read users that live somewhere else | The [User Storage SPI](/tutorials/extending/user-storage-readonly/) |
+
+Write a custom endpoint when the operation is genuinely yours: a domain object Keycloak does
+not have, an action that must run inside the server's transaction and session, or an API you
+want to expose to an application with a much narrower scope than the admin API. The teams
+example is the third case — a client that can manage group membership and nothing else.
+
+## Next steps
+
+- [Your first Keycloak SPI: build, package, deploy](/tutorials/extending/first-spi/) — the
+  packaging loop, the rebuild, and the stale-jar failure this page assumes you have met.
+- [Keycloak custom authenticator, end to end](/tutorials/extending/custom-authenticator/) —
+  the other way into a request, inside the login flow.
+- [Keycloak Event Listener SPI: ship events off-box](/tutorials/extending/event-listener/) —
+  for reacting to what happened rather than exposing an action.
+- [Keycloak service accounts and the client credentials grant](/tutorials/clients/service-accounts/)
+  — where the token calling your endpoint comes from.
+- [Keycloak roles and groups](/tutorials/authorization/roles-and-groups/) — the model the
+  teams API is built on.
+- [keycloak-orgs](https://github.com/p2-inc/keycloak-orgs) — a production `RealmResourceProvider`
+  with authentication, CORS, admin events and its own JPA entities, and
+  [its API docs](/docs/api/) for what a finished one looks like from the outside.
+- Official reference:
+  [Add custom REST endpoints](https://www.keycloak.org/docs/latest/server_development/index.html#_extensions_rest).
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />

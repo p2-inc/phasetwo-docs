@@ -230,9 +230,10 @@ is the next step:
    — a real provider, federating an external user store
 7. [Keycloak User Storage SPI: writes, queries, caching](/tutorials/extending/user-storage-advanced/)
    — the same provider made searchable and writable, and what each capability costs
+8. [Keycloak custom REST endpoints, done properly](/tutorials/extending/custom-rest-endpoints/)
+   — your own API inside the server: the URL you get, and why it is open until you close it
 
-Custom REST endpoints and protocol mappers build on the same packaging.
-*(Coming soon.)*
+Protocol mappers build on the same packaging. *(Coming soon.)*
 
 **Branding the pages your users actually see** — the login screen is the one Keycloak page
 every user looks at:
