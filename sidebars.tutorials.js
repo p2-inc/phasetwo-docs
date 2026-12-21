@@ -48,6 +48,7 @@ module.exports = {
         "authentication/totp-mfa",
         "authentication/passkeys-webauthn",
         "authentication/custom-flows",
+        "authentication/magic-links",
         "authentication/smtp",
       ],
     },

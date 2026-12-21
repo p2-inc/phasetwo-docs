@@ -81,8 +81,11 @@ the people who opt in, then go passwordless:
 1. [Set up TOTP multi-factor authentication](/tutorials/authentication/totp-mfa/)
 2. [Passkeys and WebAuthn in Keycloak](/tutorials/authentication/passkeys-webauthn/)
 3. [Build a custom Keycloak authentication flow](/tutorials/authentication/custom-flows/)
+4. [Magic link passwordless email login in Keycloak](/tutorials/authentication/magic-links/) —
+   the method Keycloak does not ship, what the extension puts in the link, and the three
+   defaults to change before anyone uses it
 
-Step-up authentication and magic links are next. *(Coming soon.)*
+Step-up authentication is next. *(Coming soon.)*
 
 **Getting email out of Keycloak** — password resets and address verification do nothing
 until a realm has a relay, and a broken one fails silently:
