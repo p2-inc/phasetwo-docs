@@ -157,6 +157,7 @@ module.exports = {
         "extending/event-listener",
         "extending/user-storage-readonly",
         "extending/user-storage-advanced",
+        "extending/custom-rest-endpoints",
       ],
     },
     {
