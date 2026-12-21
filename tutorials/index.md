@@ -256,7 +256,9 @@ leave:
 2. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
 3. [Keycloak event retention: expiration settings for GDPR](/tutorials/data-protection/event-retention/)
 4. [Back up and restore Keycloak](/tutorials/operations/backup-restore/)
-5. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/)
+5. [Upgrade Keycloak safely](/tutorials/operations/upgrading/) — the dump is the only
+   rollback a version upgrade has
+6. [Use kcadm.sh: the Keycloak admin CLI](/tutorials/getting-started/admin-cli/)
 
 Realm key management builds on the same track. *(Coming soon.)*
 
@@ -277,8 +279,11 @@ console and into a repository, and getting your data back out again:
 7. [Configure Keycloak behind a reverse proxy](/tutorials/operations/reverse-proxy/) — the
    four settings that decide whether the issuer, the admin console and the client IP survive
    the hop
+8. [Upgrade Keycloak safely](/tutorials/operations/upgrading/) — the check that tells you
+   whether you need downtime, what the schema migration deletes, and why putting the old
+   image back is not a rollback
 
-Sizing, upgrades and observability build on the same track. *(Coming soon.)*
+Sizing and observability build on the same track. *(Coming soon.)*
 
 ## A note on scope
 
