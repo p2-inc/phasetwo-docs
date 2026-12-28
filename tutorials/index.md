@@ -166,8 +166,7 @@ account list honest:
 1. [SCIM explained: what it is and when you need it](/blog/scim-explained/)
 2. [Keycloak SCIM API: enable it and connect a client](/tutorials/scim/getting-started/)
 3. [Keycloak SCIM filtering, pagination, and search](/tutorials/scim/filtering/)
-
-Mapping attributes to SCIM schemas and extensions is next. *(Coming soon.)*
+4. [Keycloak SCIM attribute mapping: what your IdP sends](/tutorials/scim/attribute-mapping/)
 
 **Automating the user lifecycle** — joiners, movers and leavers without a script on a cron:
 
