@@ -1,0 +1,432 @@
+---
+id: application-initiated-actions
+title: "Keycloak Application Initiated Actions (kc_action)"
+description: "Trigger a Keycloak required action from your own app with kc_action: which of the 14 built-in actions support it, and how to verify the user really did it."
+keywords:
+  - keycloak application initiated actions
+  - kc_action
+  - kc_action_status
+  - keycloak aia
+  - keycloak required actions from application
+  - keycloak update password from app
+difficulty: intermediate
+time: 40 minutes
+keycloak_version: "26.8.4"
+prerequisites:
+  - Docker
+  - A Keycloak admin login
+  - Comfort with `curl` and the Admin REST API
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak Application Initiated Actions (kc_action)
+
+An **application initiated action** (AIA) lets your application send a signed-in user back to
+Keycloak to do one specific thing — change their password, enrol a passkey, link an identity
+provider — and then return. You trigger it by adding one query parameter to an ordinary
+authorization request:
+
+```
+GET /realms/{realm}/protocol/openid-connect/auth
+      ?client_id=webapp&response_type=code&scope=openid
+      &redirect_uri=https://app.example.com/cb
+      &kc_action=UPDATE_PASSWORD
+```
+
+Keycloak shows the update-password screen, the user submits it, and the redirect back to your
+application carries the outcome:
+
+```
+https://app.example.com/cb?...&kc_action=UPDATE_PASSWORD&kc_action_status=success&code=3b55c361-…
+```
+
+`kc_action_status` is one of **`success`**, **`cancelled`** or **`error`**. The authorization
+`code` is issued in all three cases — a cancelled or failed action does not fail the login.
+
+:::info Tested against
+
+Keycloak **26.8.4** (`quay.io/keycloak/keycloak:26.8.4 start-dev`). Every status, redirect URL
+and page title quoted below is copied from a run on **2026-12-28**. The official
+[Application initiated actions](https://www.keycloak.org/docs/latest/server_admin/index.html#con-aia_server_administration_guide)
+section of the Server Administration Guide is the reference for the mechanism; this page is
+which actions it works on, what each failure looks like, and how to check the action happened.
+
+:::
+
+## Build a realm you can fire actions at
+
+```bash
+docker rm -f kc 2>/dev/null
+docker run -d --name kc --memory 1536m -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.4 start-dev
+```
+
+```bash
+kc() { docker exec kc /opt/keycloak/bin/kcadm.sh "$@"; }
+kc config credentials --server http://localhost:8080 --realm master --user admin --password admin
+kc create realms -s realm=demo -s enabled=true -s sslRequired=NONE
+kc create clients -r demo -s clientId=webapp -s publicClient=true \
+     -s 'redirectUris=["http://localhost:9090/*"]' -s standardFlowEnabled=true
+kc create users -r demo -s username=alice -s enabled=true -s email=alice@example.com \
+     -s firstName=Alice -s lastName=A -s emailVerified=true
+kc set-password -r demo --username alice --new-password 'Passw0rd!'
+```
+
+AIA is a browser flow, so the whole round trip is cookies and redirects. This script walks it
+with `curl` — sign in once to get an SSO session, then ask for the action on that session:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+KC=http://localhost:8080 ; REALM=demo ; CLIENT=webapp ; RU=http://localhost:9090/cb
+JAR=$(mktemp) ; PAGE=$(mktemp)
+
+hop()    { curl -s -c "$JAR" -b "$JAR" -o "$PAGE" -w '%{http_code} %{redirect_url}\n' "$1"; }
+form()   { grep -o 'action="[^"]*"' "$PAGE" | grep login-actions | head -1 \
+           | sed -e 's/^action="//' -e 's/"$//' -e 's/&amp;/\&/g'; }
+submit() { local u="$1"; shift; curl -s -c "$JAR" -b "$JAR" -o "$PAGE" \
+           -w '%{http_code} %{redirect_url}\n' "$@" "$u"; }
+authorize() {
+  hop "$KC/realms/$REALM/protocol/openid-connect/auth?client_id=$CLIENT\
+&response_type=code&scope=openid&redirect_uri=$RU&state=st1${1:-}"
+}
+
+echo "== 1. sign in, establishing an SSO session"
+authorize > /dev/null
+submit "$(form)" -d username=alice -d 'password=Passw0rd!' -d credentialId=
+
+echo "== 2. ask for UPDATE_PASSWORD on the live session"
+LOC=$(authorize '&kc_action=UPDATE_PASSWORD' | cut -d' ' -f2)
+hop "$LOC" > /dev/null
+
+echo "== 3. complete it"
+submit "$(form)" -d 'password-new=Passw0rd!2' -d 'password-confirm=Passw0rd!2'
+```
+
+```
+== 1. sign in, establishing an SSO session
+302 http://localhost:9090/cb?state=st1&...&code=88c77a86-…
+== 2. ask for UPDATE_PASSWORD on the live session
+== 3. complete it
+302 http://localhost:9090/cb?state=st1&...&kc_action=UPDATE_PASSWORD&kc_action_status=success&code=3b55c361-…
+```
+
+The user never saw a login form. The SSO cookie carried them straight to the one screen your
+application asked for, and the redirect named both the action and its outcome.
+
+## Which actions can you actually trigger?
+
+The admin guide tells you to open **Realm info → Provider info → SPI `required-action`** and
+use those provider ids as `kc_action` values. On 26.8.4 that list has 14 entries. **Three of
+them do not work as AIA, no matter what you do to the realm.**
+
+Run every one of them and watch:
+
+```bash
+#!/usr/bin/env bash
+# Probe which required actions this realm accepts as an application initiated action.
+set -uo pipefail
+KC=http://localhost:8080 ; REALM=demo ; CLIENT=webapp ; RU=http://localhost:9090/cb
+USER=alice ; PASS='Passw0rd!'
+
+for ACTION in "$@"; do
+  JAR=$(mktemp) ; PAGE=$(mktemp)
+  get()  { curl -s -c "$JAR" -b "$JAR" -o "$PAGE" -w '%{redirect_url}' "$@"; }
+  form() { grep -o 'action="[^"]*"' "$PAGE" | grep login-actions | head -1 \
+           | sed -e 's/^action="//' -e 's/"$//' -e 's/&amp;/\&/g'; }
+  AUTH="$KC/realms/$REALM/protocol/openid-connect/auth?client_id=$CLIENT&response_type=code&scope=openid&redirect_uri=$RU&state=st1"
+  get "$AUTH" > /dev/null
+  get -d "username=$USER" -d "password=$PASS" -d credentialId= "$(form)" > /dev/null
+  LOC=$(get "$AUTH&kc_action=$ACTION")
+  case "$LOC" in *login-actions/required-action*) LOC=$(get "$LOC") ;; esac
+  case "$LOC" in
+    *kc_action_status=*) STATUS="${LOC##*kc_action_status=}" ; STATUS="${STATUS%%&*}" ;;
+    "")                  STATUS="rendered a page" ;;
+    *)                   STATUS="? $LOC" ;;
+  esac
+  printf '%-32s %s\n' "$ACTION" "$STATUS"
+  rm -f "$JAR" "$PAGE"
+done
+```
+
+With every required action **enabled** in the realm first:
+
+```
+UPDATE_PASSWORD                  rendered a page
+UPDATE_PROFILE                   rendered a page
+CONFIGURE_TOTP                   rendered a page
+CONFIGURE_RECOVERY_AUTHN_CODES   rendered a page
+webauthn-register                rendered a page
+webauthn-register-passwordless   rendered a page
+UPDATE_EMAIL                     rendered a page
+VERIFY_EMAIL                     success
+delete_account                   rendered a page
+TERMS_AND_CONDITIONS             error
+VERIFY_PROFILE                   error
+update_user_locale               error
+NO_SUCH_ACTION                   error
+```
+
+The complete table, with the two things the provider list does not tell you — whether the
+action supports AIA at all, and whether it takes a parameter:
+
+| `kc_action` value | AIA | Parameter | Enabled in a new realm |
+|---|---|---|---|
+| `UPDATE_PASSWORD` | yes | — | yes |
+| `UPDATE_PROFILE` | yes | — | yes |
+| `CONFIGURE_TOTP` | yes | — | yes |
+| `CONFIGURE_RECOVERY_AUTHN_CODES` | yes | — | yes |
+| `webauthn-register` | yes | `:skip_if_exists` | yes |
+| `webauthn-register-passwordless` | yes | `:skip_if_exists` | yes |
+| `VERIFY_EMAIL` | yes | — | yes |
+| `UPDATE_EMAIL` | yes | — | **no** |
+| `delete_account` | yes | — | **no** |
+| `delete_credential` | yes | `:<credential-id>` (**required**) | yes |
+| `idp_link` | yes | `:<provider-alias>` (**required**) | yes |
+| `TERMS_AND_CONDITIONS` | **no** | — | no |
+| `VERIFY_PROFILE` | **no** | — | yes |
+| `update_user_locale` | **no** | — | yes |
+
+Note the casing is not consistent and Keycloak does not normalise it: eight values are
+`SCREAMING_SNAKE`, four are `lower_snake`, two are `kebab-case`. `kc_action=update_password`
+is not `UPDATE_PASSWORD`; it is an unknown action, and it fails exactly the way a typo does.
+
+Actions behind a disabled feature flag never appear at all. `verifiable_credential_offer`,
+the OID4VCI credential-offer action, is not among the 14 on a default server; `oid4vc-vci` is
+a preview feature and has to be switched on before the action exists to be requested.
+
+## Why three of them fail, and what it means for your own action
+
+A required action is only usable as an AIA if its provider says so. The SPI interface is
+`RequiredActionProvider`, and the method is:
+
+```java
+default InitiatedActionSupport initiatedActionSupport() {
+    return InitiatedActionSupport.NOT_SUPPORTED;
+}
+```
+
+**The default is `NOT_SUPPORTED`.** `TermsAndConditions` and `UpdateUserLocaleAction` simply
+never override it; `VerifyUserProfile` overrides it to return `NOT_SUPPORTED` explicitly.
+Enabling them on the **Authentication → Required actions** tab changes nothing, because that
+tab governs whether the action may run *at all*, not whether an application may start it.
+
+The consequence that costs people an afternoon: **every custom required action you write is
+`NOT_SUPPORTED` until you add that one method.** A provider that works perfectly when you set
+it on a user — the `requiredActions` array, or the **Credential reset** button — comes back
+`kc_action_status=error` from an AIA request, with nothing in the realm's event log to say
+why. If you are writing one, see
+[Write your first Keycloak SPI provider](/tutorials/extending/first-spi/) and return
+`InitiatedActionSupport.SUPPORTED`.
+
+## Parameterized actions: the colon syntax
+
+Two actions require a parameter, passed after a colon and URL-encoded as `%3A`:
+
+```
+kc_action=delete_credential:7696fb16-88d3-479f-9c51-3b75900d373d
+kc_action=idp_link:demo-oidc
+```
+
+Both render a confirmation screen — *"Do you want to delete password?"*, *"Do you want to link
+your account with demo-oidc?"* — and both come back `error` if you omit the parameter. Two
+behaviours here are worth knowing before you ship:
+
+**A credential id ending in `-id` is read as a credential *type*, not an id.** That is how
+Keycloak addresses credentials held by a user-storage provider rather than its own database.
+It also means `delete_credential:nope-id` renders a confirmation dialog reading *"Delete nope
+/ Do you want to delete nope?"* — a real screen, for a credential that does not exist. The
+user confirms, and only then does it fail:
+
+```
+WARN  [org.keycloak.authentication.requiredactions.util.CredentialDeleteHelper]
+      Credential provider nope not found
+WARN  [org.keycloak.events] type="REMOVE_CREDENTIAL_ERROR" error="delete_credential_failed"
+      reason="Credential provider not found" username="alice"
+```
+
+Pass ids you read from `GET /admin/realms/{realm}/users/{id}/credentials` or from the Account
+Console; do not build them.
+
+**`idp_link` needs a role the other actions do not.** The user must hold
+`account` → `manage-account` or `manage-account-links`. A user stripped of the realm's default
+roles gets `kc_action_status=error` and this event, while `UPDATE_PASSWORD` and
+`delete_credential` still work for them:
+
+```
+WARN  [org.keycloak.events] type="FEDERATED_IDENTITY_LINK_ERROR" error="not_allowed"
+      identity_provider="demo-oidc" username="bob"
+```
+
+A colon on an action that takes no parameter is silently ignored —
+`kc_action=UPDATE_PASSWORD:extra` renders the normal update-password page. Do not read that
+as the parameter being accepted.
+
+The WebAuthn actions take an optional `:skip_if_exists`, which returns `success` without
+showing anything when the user already holds a credential of that type. That makes
+`kc_action=webauthn-register-passwordless:skip_if_exists` the right call for an enrolment
+prompt you show on every login — see
+[Passkeys and WebAuthn in Keycloak](/tutorials/authentication/passkeys-webauthn/) for the
+enrolment flow around it.
+
+## Re-authentication: two settings, and the one that is not what you expect
+
+An AIA on a live SSO session does not normally ask for a password again. Each action carries a
+`max_auth_age` — *Maximum Age of Authentication*, in seconds, default **300** — and the user
+is sent back through the login form when their last active authentication is older than that.
+`delete_account` is the exception: it has no `max_auth_age` property at all and always
+re-authenticates.
+
+```bash
+TOKEN=$(curl -s -d client_id=admin-cli -d username=admin -d password=admin \
+  -d grant_type=password \
+  http://localhost:8080/realms/master/protocol/openid-connect/token | jq -r .access_token)
+
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"alias":"UPDATE_PASSWORD","providerId":"UPDATE_PASSWORD","enabled":true,
+       "defaultAction":false,"priority":57,"config":{"max_auth_age":"0"}}' \
+  http://localhost:8080/admin/realms/demo/authentication/required-actions/UPDATE_PASSWORD
+```
+
+With `max_auth_age=0`, every `kc_action=UPDATE_PASSWORD` request lands on a login form headed
+**"Please re-authenticate to continue"** before the password screen. Measured behaviour across
+the combinations:
+
+| Request | Action's `max_auth_age` | Last authenticated | Result |
+|---|---|---|---|
+| `kc_action=UPDATE_PASSWORD` | 300 (default) | 5 s ago | straight to the action |
+| `kc_action=UPDATE_PASSWORD` | 5 | 7 s ago | re-authenticates |
+| `kc_action=UPDATE_PASSWORD&max_age=1` | 300 | 4 s ago | re-authenticates |
+| `kc_action=UPDATE_PASSWORD&max_age=3600` | 5 | 7 s ago | re-authenticates anyway |
+| `kc_action=UPDATE_PASSWORD&prompt=login` | 300 | 0 s ago | re-authenticates |
+
+The fourth row is the one to internalise: **`max_age` can only shorten the window, never
+extend it.** A request asking for an hour against an action configured for five seconds still
+re-authenticates. If you want a guarantee rather than a ceiling, send `prompt=login`, which
+re-authenticates unconditionally.
+
+`max_auth_age` is a per-action setting and you should not leave it at 300 for the credential
+actions. Five minutes means a session cookie captured at login can change the password without
+anyone proving they are the user — the reasoning, and what else to tighten, is in
+[Phishing-Resistant MFA in Keycloak](/docs/security/phishing-resistant-login/).
+
+## Never trust `kc_action_status` on its own
+
+This is the part the docs warn about in one sentence and it deserves more, because four
+distinct failures all return `error` and your application cannot tell them apart.
+
+| What you see on the redirect | What actually happened |
+|---|---|
+| `kc_action=UPDATE_PASSWORD&kc_action_status=success` | the user completed it |
+| `kc_action=CONFIGURE_TOTP&kc_action_status=cancelled` | the user pressed **Cancel** |
+| `kc_action_status=error`, no `kc_action` | unknown action, disabled action, missing parameter, or an action that does not support AIA |
+| `kc_action=<uuid>&kc_action_status=error` | the user re-authenticated first and *then* the action was refused |
+
+That last row is not a typo. Request a disabled `delete_account` on a session more than a
+moment old: Keycloak asks the user to re-authenticate, they type their password, and the
+redirect comes back carrying a flow **execution UUID** in `kc_action` rather than an action
+name. Validate `kc_action` against your own list before you log it or branch on it.
+
+Two more gaps between the status and reality:
+
+- **`success` can mean "nothing to do".** `kc_action=VERIFY_EMAIL` on a user whose address is
+  already verified returns `success` immediately, with no screen shown. Correct, and useless as
+  evidence that the user did anything.
+- **A typo leaves no trace in the event log.** `kc_action=NO_SUCH_ACTION` records a plain
+  `LOGIN` event with no `custom_required_action` detail. The only sign is one line on the
+  server's stdout:
+
+  ```
+  WARN  [org.keycloak.services.managers.AuthenticationManager]
+        Could not find configuration for Required Action NO_SUCH_ACTION, did you forget to register it?
+  ```
+
+  Nobody is watching that in production. Check `kc_action_status` in your callback handler and
+  alert on `error` — it is the only signal you get.
+
+### Ask the server what happened
+
+The reliable check is the realm's event log, which records the action server-side with the
+action name in `custom_required_action`. Turn on event storage, then query it:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"eventsEnabled":true,"eventsExpiration":0,"enabledEventTypes":[]}' \
+  http://localhost:8080/admin/realms/demo/events/config
+
+USER_ID=$(curl -s -H "Authorization: Bearer $TOKEN" \
+  'http://localhost:8080/admin/realms/demo/users?username=alice&exact=true' | jq -r '.[0].id')
+
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8080/admin/realms/demo/events?user=$USER_ID&max=5" \
+  | jq -r '.[] | [.type, .details.custom_required_action // "-", .error // "-"] | @tsv'
+```
+
+A completed password change, then a cancelled TOTP enrolment, newest first:
+
+```
+LOGIN                           CONFIGURE_TOTP    -
+CUSTOM_REQUIRED_ACTION_ERROR    CONFIGURE_TOTP    rejected_by_user
+LOGIN                           -                 -
+LOGIN                           UPDATE_PASSWORD   -
+UPDATE_PASSWORD                 UPDATE_PASSWORD   -
+UPDATE_CREDENTIAL               UPDATE_PASSWORD   -
+```
+
+Three things to take from that output. The `LOGIN` event carries the requested action, so you
+can see what was *asked for* even when it was not done. `UPDATE_CREDENTIAL` is the generalized
+credential event introduced in 26.0 and is what you should match on; the older per-credential
+`UPDATE_PASSWORD` event type is still emitted alongside it. And a cancellation is a
+first-class event — `CUSTOM_REQUIRED_ACTION_ERROR` with `error=rejected_by_user` — so "the
+user declined to enrol" is something you can count rather than guess at.
+
+For a credential enrolment you can also verify the artefact directly:
+`GET /admin/realms/{realm}/users/{id}/credentials` returns each credential's `createdDate`, so
+a credential created after the request went out is proof the user went through with it.
+
+## Failure modes in one table
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `kc_action_status=error`, action is spelled right | action not enabled in the realm | **Authentication → Required actions**, toggle it on |
+| Still `error` with the action enabled | the provider returns `NOT_SUPPORTED` | nothing to configure; pick another action or add `initiatedActionSupport()` to your own |
+| `error` on `UPDATE_EMAIL` | the action is disabled in a new realm, though the feature is on by default | enable it on the Required actions tab |
+| `error` on `delete_credential` or `idp_link` | the `:parameter` is missing | append the credential id or provider alias |
+| `error` on `idp_link` only, for some users | user lacks `account` → `manage-account-links` | assign the role, or restore the realm's default roles |
+| `error` after the user re-typed their password | the action was refused after the re-auth step | read `kc_action` — a UUID there means it never ran |
+| *"You do not have enough permissions to delete your own account"* | `delete_account` is enabled but the user lacks the `account` → `delete-account` role | assign it, as in the [GDPR walkthrough](/blog/keycloak-gdpr/) |
+| Nothing happens, no error anywhere | `kc_action` was dropped — it is Keycloak-proprietary | check your OIDC library passes unknown authorization parameters through |
+| The action runs on every single login | you are setting a *required action on the user*, not an AIA | required actions gate the login; AIA does not |
+
+That last distinction is the one that decides the design. A required action set on the user
+blocks them until they comply, which is right for a forced password reset and wrong for a
+passkey invitation. An AIA is a request your application makes and the user may decline —
+which is why the screens it renders carry a **Cancel** button (`name="cancel-aia"`) that the
+same screens do not have when Keycloak itself is enforcing them.
+
+## Next steps
+
+- [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — what
+  `UPDATE_PROFILE` is allowed to write, and why an attribute silently disappears.
+- [Set up TOTP multi-factor authentication](/tutorials/authentication/totp-mfa/) and
+  [Passkeys and WebAuthn in Keycloak](/tutorials/authentication/passkeys-webauthn/) — the two
+  enrolments most worth driving from your own application rather than a login gate.
+- [Build a custom Keycloak authentication flow](/tutorials/authentication/custom-flows/) —
+  where the re-authentication step in the middle of an AIA comes from.
+- [Write your first Keycloak SPI provider](/tutorials/extending/first-spi/) — the starting
+  point for a required action of your own.
+- [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
+  — the self-service deletion path `delete_account` leads to.
+- [Keycloak account console](/docs/keycloak/account-console/) — the built-in UI that uses
+  these same actions, and the thing to send users to instead of rebuilding credential
+  management yourself.
+- [Phishing-Resistant MFA in Keycloak](/docs/security/phishing-resistant-login/) — why
+  `max_auth_age` matters more than it looks.
+- More [Keycloak tutorials](/tutorials/).
+- Official reference:
+  [Application initiated actions](https://www.keycloak.org/docs/latest/server_admin/index.html#con-aia_server_administration_guide).
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />
