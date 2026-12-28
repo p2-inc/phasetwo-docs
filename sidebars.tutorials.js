@@ -177,6 +177,7 @@ module.exports = {
         "operations/config-as-code",
         "operations/backup-restore",
         "operations/upgrading",
+        "operations/observability",
       ],
     },
   ],
