@@ -1,0 +1,562 @@
+---
+id: observability
+title: "Monitor Keycloak with Prometheus, Grafana, OpenTelemetry"
+description: Keycloak metrics, dashboards and traces that actually work — the scrape config the official dashboards need, why failed logins are invisible on the error panel, and the one setting that makes exemplars link a metric to a trace.
+keywords:
+  - keycloak metrics
+  - monitor keycloak
+  - keycloak prometheus
+  - keycloak grafana dashboard
+  - keycloak opentelemetry
+  - keycloak tracing
+  - authentication metrics
+difficulty: intermediate
+time: 60 minutes
+keycloak_version: "26.8.4"
+prerequisites:
+  - Docker
+  - A Keycloak admin login
+  - Familiarity with PromQL
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Monitor Keycloak with Prometheus, Grafana, OpenTelemetry
+
+**Keycloak metrics are off by default, live on a separate port, and the three signals answer
+three different questions.** Start it with `--metrics-enabled=true`, scrape
+`http://<host>:9000/metrics` with Prometheus, import Keycloak's own Grafana dashboards, and
+turn on `--tracing-enabled=true` to send OpenTelemetry spans to a collector. That is the
+whole setup, and it takes about ten minutes.
+
+The remaining fifty minutes are the part nobody writes down: the official dashboards render
+nothing against a plain Docker scrape, the error panel does not count a failed login, and the
+exemplars that are supposed to jump you from a metric to a trace are silently discarded
+before Prometheus stores them.
+
+<!-- truncate -->
+
+:::info Tested against
+
+Keycloak **26.8.4** (`quay.io/keycloak/keycloak`), Prometheus **3.6.0**, Grafana **12.3.0**,
+Jaeger **1.65.0**, on a 2-vCPU host with 8 GB of RAM. Every metric name, label value, sample
+count, query result and timing below was copied from a run on **28 December 2026**. The
+Grafana dashboards are the ones in
+[`keycloak/keycloak-grafana-dashboard`](https://github.com/keycloak/keycloak-grafana-dashboard)
+at commit `f819507`.
+
+The reference pages are Keycloak's
+[Enabling Keycloak Metrics](https://www.keycloak.org/observability/configuration-metrics),
+[Visualizing activities in Grafana](https://www.keycloak.org/observability/grafana-dashboards),
+[Monitoring user activities with event metrics](https://www.keycloak.org/observability/event-metrics)
+and [Root cause analysis with tracing](https://www.keycloak.org/observability/tracing). They
+are correct and you should read them. They tell you what each option does. This page is what
+happens when you turn them on.
+
+:::
+
+## Which signal answers which question
+
+Pick the signal from the question, not the other way round. This is the decision that stops
+you building six dashboards that cannot see the incident you actually have.
+
+| Question | Signal | Why |
+| --- | --- | --- |
+| Is the server up and keeping up? | HTTP + JVM metrics | Per-endpoint rate, status class and latency |
+| Is realm `acme` failing logins? | **Event metrics** | The only metric family carrying a `realm` label with authentication outcomes in it |
+| Which client is hammering us? | **Event metrics** with `clientId` tag | HTTP metrics have no client dimension at all |
+| Why is this one request slow? | **Traces** | The HTTP metric cannot tell you the request spent 74% of itself hashing a password |
+| Who did what, for audit? | Events to a log sink, **not metrics** | A counter has no actor; see [the events guide](/blog/keycloak-events-siem-export) |
+
+The trap behind that table is in the next section, and it is worth understanding before you
+write a single alert.
+
+## Why the HTTP metrics cannot see your realms
+
+Start a server with metrics on, drive some traffic, and look at the `uri` label. After a realm
+creation, a client creation, a user creation, a password reset and 93 token requests, the whole
+label set was seven values:
+
+```text
+/admin/realms
+/admin/realms/{realm}/clients
+/admin/realms/{realm}/users
+/admin/realms/{realm}/users/{user-id}
+/admin/realms/{realm}/users/{user-id}/reset-password
+/metrics
+/realms/{realm}/protocol/{protocol}/token
+```
+
+`{realm}`, `{protocol}` and `{user-id}` are **literal label values**, not placeholders you are
+meant to substitute. Keycloak reports the route template, not the path, and it does this
+deliberately: a label carrying real realm names would grow one series per realm per endpoint
+per status code, which on a multi-tenant deployment is how a Prometheus falls over.
+
+Two consequences, both of which bite in production:
+
+- You **cannot** alert on "realm `acme` is returning 5xx". The HTTP metrics have no realm
+  dimension. Per-realm visibility comes from event metrics, which do carry `realm`, and from
+  nowhere else.
+- When a query against `uri=~"/realms/{realm}/protocol/{protocol}.*"` returns data, nothing is
+  broken. That regex is correct as written, and the official SLI panels use it exactly that
+  way.
+
+## Turning it on
+
+`metrics-enabled` is a **build-time** option. In `start-dev` it is applied on the next start;
+for a production image you set it on `kc.sh build` or accept the automatic rebuild on start.
+
+```bash
+docker rm -f kc 2>/dev/null
+docker network create obs
+docker run -d --name kc --network obs --memory 1536m \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:9000:9000 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  quay.io/keycloak/keycloak:26.8.4 start-dev \
+  --metrics-enabled=true \
+  --health-enabled=true \
+  --event-metrics-user-enabled=true \
+  --event-metrics-user-tags=realm,idp,clientId \
+  --tracing-enabled=true \
+  --tracing-endpoint=http://jaeger:4317 \
+  --tracing-sampler-type=always_on
+```
+
+Both endpoints are on the **management interface**, port 9000, and they are not on 8080:
+
+```bash
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/metrics
+404
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:9000/metrics
+200
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:9000/health/ready
+200
+```
+
+### Two things to get right before this reaches a network
+
+**Port 9000 has no authentication, and there is no option to add any.** `kc.sh --help-all` on
+26.8.4 offers `http-management-host`, `http-management-port`, `http-management-relative-path`,
+`http-management-scheme` and the TLS certificate options — and nothing for a password. The
+metrics body contains your realm names and your login volumes per realm and per client.
+Restrict 9000 at the network layer: bind it to the pod network, a `ClusterIP` service, or
+`127.0.0.1` plus an SSH tunnel. Never publish it.
+
+**`--features=user-event-metrics` is no longer required on 26.8.4.** The guide still says to
+add it. Started with `--metrics-enabled=true --event-metrics-user-enabled=true` and nothing
+else, event metrics appeared anyway — the feature is on by default. Adding the flag is
+harmless; depending on it being necessary is not. Check it on your own version rather than
+copying either answer.
+
+## Scraping it: the config the official dashboards need
+
+This is the step that decides whether the dashboards work, and getting it wrong looks exactly
+like having no data.
+
+```yaml title="prometheus.yml"
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: keycloak
+    metrics_path: /metrics
+    scrape_protocols: [OpenMetricsText1.0.0]   # see "Exemplars", below
+    static_configs:
+      - targets: ['kc:9000']
+        labels:
+          namespace: 'keycloak'
+          container: 'keycloak'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: pod
+```
+
+The three synthetic labels are not decoration. Keycloak's dashboards were built against a
+Kubernetes deployment and every query filters on labels Kubernetes supplies. Counting the
+`expr` fields in the shipped JSON:
+
+| Dashboard | Panels with queries | References to `namespace` | References to `container` |
+| --- | --- | --- | --- |
+| Troubleshooting | 72 | 119 | 109 |
+| Capacity planning | 13 | 13 | 0 |
+
+Scrape a Docker container or a VM without adding those labels and **every panel on both
+dashboards is empty**, with no error to tell you why.
+
+The two labels are not equivalent, and this is the detail that costs an afternoon.
+`namespace` is a dashboard variable — it is populated by `label_values(namespace)`, so any
+value works and you pick it from the dropdown. **`container` is hardcoded**: every query in
+the troubleshooting dashboard filters `container="keycloak"` literally, and there is no
+variable for it. Set that label to anything else and the dashboard stays blank with a
+perfectly healthy target. The `pod` label matters too — the capacity dashboard's panels are
+all `sum by(pod)`, so without it every series collapses into one unlabelled line.
+
+Two panels on the troubleshooting dashboard need more than labels: *CPU usage* reads
+`container_cpu_usage_seconds_total` and `kube_pod_container_resource_limits`, which come from
+cAdvisor and kube-state-metrics. Outside Kubernetes those stay blank whatever you do. Delete
+them rather than staring at them.
+
+## Loading the dashboards without hand-importing them
+
+The official instructions are a five-click UI import. That is fine once and wrong forever —
+the next person gets a dashboard nobody can reproduce. Provision from files instead:
+
+```yaml title="provisioning/datasources/prom.yml"
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prom:9090
+    isDefault: true
+```
+
+```yaml title="provisioning/dashboards/keycloak.yml"
+apiVersion: 1
+providers:
+  - name: keycloak
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+```
+
+Drop the two JSON files into that directory and they will load — both appear in the dashboard
+list — and **not one panel will have a datasource**.
+
+The dashboards are exported in Grafana's *share* format. They declare an `__inputs` block with
+a `DS_PROMETHEUS` variable, and every panel points at `"uid": "${DS_PROMETHEUS}"` — 22 times in
+the capacity-planning file alone. The UI import flow asks you to pick a datasource and
+substitutes it. **File provisioning performs no substitution at all**, so the placeholder is
+stored verbatim and resolves to nothing.
+
+Rewrite the files once, in whatever step fetches them:
+
+```bash
+for f in dashboards/*.json; do
+  python3 - "$f" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.loads(open(p).read().replace("${DS_PROMETHEUS}", "prometheus"))
+d.pop("__inputs", None)
+d.pop("__requires", None)
+open(p, "w").write(json.dumps(d, indent=2))
+PY
+done
+```
+
+`prometheus` is the `uid` from the datasource file above. After that the panels bind and
+return data — querying the capacity dashboard's *Login Events Rate* panel through Grafana's
+own `/api/ds/query` gave a real series (`{"pod": "kc:9000"}`, values `2.67`, `1.33`) instead of
+an error.
+
+## Why your error panel is blank during a brute-force attack
+
+Here is the measurement that should change how you alert. One snapshot, taken after 32
+successful and 11 failed password grants against a working server:
+
+```text
+http_server_requests_seconds_count{method="POST",outcome="SUCCESS",status="200",uri="/realms/{realm}/protocol/{protocol}/token"} 32
+http_server_requests_seconds_count{method="POST",outcome="CLIENT_ERROR",status="400",uri="/realms/{realm}/protocol/{protocol}/token"} 11
+```
+
+A failed login is a **400**, which Micrometer classifies as `CLIENT_ERROR`. The troubleshooting
+dashboard's *Error responses* SLI filters on `outcome="SERVER_ERROR"`. That label value does
+not appear anywhere in that 1,660-sample payload, and
+`sum(http_server_requests_seconds_count{outcome="SERVER_ERROR"})` returned an empty result —
+not zero, empty.
+
+That is the correct design for an availability SLI: a user typing the wrong password is not an
+outage, and counting it as one would make the SLI useless. But it means the dashboard you just
+installed will show a flat green line through a credential-stuffing run, a misconfigured client
+looping on an invalid secret, and a broken identity provider.
+
+Authentication failures live in a different metric family entirely.
+
+## Event metrics: the only per-realm view you get
+
+`keycloak_user_events_total` is one counter per `(event, error, realm, idp, client_id)`
+combination. The same snapshot, from the same server at the same moment:
+
+```text
+keycloak_user_events_total{client_id="webapp",error="",event="login",idp="",realm="demo"} 31
+keycloak_user_events_total{client_id="webapp",error="invalid_user_credentials",event="login",idp="",realm="demo"} 7
+keycloak_user_events_total{client_id="webapp",error="user_not_found",event="login",idp="",realm="demo"} 3
+keycloak_user_events_total{client_id="webapp",error="resolve_required_actions",event="login",idp="",realm="demo"} 1
+keycloak_user_events_total{client_id="admin-cli",error="",event="login",idp="",realm="master"} 1
+```
+
+**Direct answer: a failed login is not a separate event type.** It is `event="login"` with a
+non-empty `error` label. Success is `error=""`. So:
+
+```promql
+# login failure ratio, per realm
+sum by (realm) (rate(keycloak_user_events_total{event="login", error!=""}[5m]))
+  /
+sum by (realm) (rate(keycloak_user_events_total{event="login"}[5m]))
+```
+
+On the snapshot above that is 11/42, or 0.26, for realm `demo`. The naive version —
+`rate(keycloak_user_events_total{event="login"}[5m])` with no `error` filter — counts both and
+goes **up** during an attack while looking like a traffic spike. The shipped capacity dashboard
+has six panels named "… Events Rate": two of them (*Code to Token*, *Refresh Token*) filter
+`error!=""` and therefore chart failures only, and four do not filter at all. Read each panel's
+query before trusting its title.
+
+Three things about this family that are not in its documentation:
+
+- **The counters are created lazily.** On a freshly started server there is no
+  `keycloak_user_events_total` series at all; the first login creates it. A ratio alert
+  written against a realm that has had no failures yet evaluates to *no data*, not to zero. If
+  you want "no successful logins in 15 minutes" to page, write it with `absent()` — a
+  threshold on a series that does not exist never fires.
+- **Counters are per instance and reset on restart.** Always `sum by (realm)` across pods, and
+  always `rate()`, never the raw counter.
+- **Cardinality is yours to blow up.** `--event-metrics-user-tags=realm,idp,clientId` is what
+  gives you the `client_id` dimension used above, and the default is `realm` alone. The
+  `clientId`, `idp` and `error` tags are capped at 10,000 distinct values each by default; past
+  that, [the guide says](https://www.keycloak.org/observability/event-metrics), Keycloak logs
+  one warning and creates no new tag values while existing series keep counting — a silently
+  incomplete metric. On a deployment with thousands of clients, leave the default.
+
+## Alert rules worth having
+
+Keycloak ships dashboards and no alerts. These five are validated with
+`promtool check rules` and unit-tested with `promtool test rules`:
+
+```yaml title="keycloak.rules.yml"
+groups:
+  - name: keycloak
+    rules:
+      - alert: KeycloakDown
+        expr: up{job="keycloak"} == 0
+        for: 2m
+        labels: { severity: critical }
+
+      - alert: KeycloakLoginFailureRatioHigh
+        expr: |
+          sum by (realm) (rate(keycloak_user_events_total{event="login", error!=""}[5m]))
+            /
+          sum by (realm) (rate(keycloak_user_events_total{event="login"}[5m]))
+            > 0.3
+        for: 10m
+        labels: { severity: warning }
+
+      - alert: KeycloakBruteForceSuspected
+        expr: |
+          sum by (realm, client_id) (
+            rate(keycloak_user_events_total{event="login", error="invalid_user_credentials"}[5m])
+          ) > 5
+        for: 5m
+        labels: { severity: warning }
+
+      - alert: KeycloakDbPoolSaturated
+        expr: |
+          agroal_awaiting_count{job="keycloak"} > 0
+            and
+          rate(agroal_blocking_time_total_milliseconds{job="keycloak"}[5m]) > 100
+        for: 5m
+        labels: { severity: critical }
+
+      - alert: KeycloakUserCacheHitRatioLow
+        expr: |
+          sum by (instance) (rate(vendor_statistics_hit_times_seconds_count{cache="users"}[15m]))
+            /
+          clamp_min(
+            sum by (instance) (
+              rate(vendor_statistics_hit_times_seconds_count{cache="users"}[15m])
+              + rate(vendor_statistics_miss_times_seconds_count{cache="users"}[15m])
+            ), 1
+          ) < 0.8
+        for: 30m
+        labels: { severity: warning }
+```
+
+Two notes on the last two. `agroal_awaiting_count` on its own is noisy — a single queued
+connection during a burst is normal — so it is paired with accumulating block time, which is
+not. And the `users` cache is an **Infinispan** cache, so it reports through
+`vendor_statistics_*` and not through the `cache_gets_total` family, which covers the Caffeine
+caches (`userAgent`, `oidc-req-param-max-length`, `lookup`). On an idle test realm the users
+cache read 114 hits against 9 misses; a ratio that drops and stays down means lookups are
+reaching your database, and on an external user store that is where latency comes from.
+
+Save the rules and check them before they reach a Prometheus:
+
+```bash
+docker run --rm -v "$PWD:/r:ro" --entrypoint promtool prom/prometheus:v3.6.0 \
+  check rules /r/keycloak.rules.yml
+# Checking /r/keycloak.rules.yml
+#   SUCCESS: 5 rules found
+```
+
+## Tracing: where the time actually goes
+
+Metrics tell you the token endpoint got slower. They cannot tell you what inside it got slower,
+because the only latency dimension they have is `(method, outcome, status, uri)`.
+
+Point Keycloak at any OTLP collector — the example above uses Jaeger, since
+`jaegertracing/all-in-one` speaks OTLP on 4317 with `COLLECTOR_OTLP_ENABLED=true` — and a single
+password grant produces **26 spans**. Across 40 traces, the median root span was **32.7 ms**,
+and `Argon2PasswordHashProvider.encode` accounted for a median **74%** of it (range 53.7% to
+77.6%).
+
+The trace closest to that median, abridged to the spans over 0.1 ms:
+
+```text
+POST /realms/{realm}/protocol/{protocol}/token            32.78 ms
+  RealmsResource.getProtocol                               0.20 ms
+  OIDCLoginProtocolService.token                           0.01 ms
+  TokenEndpoint.processGrantRequest                       27.96 ms
+    PasswordCredentialProvider.isValid                    24.13 ms
+      Argon2PasswordHashProvider.encode                   23.92 ms
+    SELECT ...keycloakdb.OFFLINE_CLIENT_SESSION            0.16 ms
+  DefaultKeycloakTransactionManager.commit                 2.20 ms
+    JtaTransactionWrapper.commit                           0.20 ms
+    DefaultInfinispanTransactionProvider.commit            1.87 ms
+      DefaultKeycloakTransactionManager.commit             0.57 ms
+        JtaTransactionWrapper.commit                       0.54 ms
+          INSERT ...keycloakdb.OFFLINE_USER_SESSION        0.15 ms
+```
+
+That one number explains a great deal of Keycloak capacity planning: password grants are
+CPU-bound on the hashing algorithm, the database barely appears, and the fix for a slow login
+endpoint is more CPU or different Argon2 parameters, not a bigger connection pool. It is also
+why the capacity-planning dashboard leads with password validations rather than requests. If
+you are sizing a cluster, [the sizing guide](/blog/keycloak-sizing-guide) starts from the same
+place.
+
+Spans also carry what the metrics dropped. The root span's attributes include both forms:
+
+```text
+http.route = /realms/{realm}/protocol/{protocol}/token
+url.path   = /realms/demo/protocol/openid-connect/token
+```
+
+**Traces know the realm; metrics do not.** That is the dividing line. Use metrics to find out
+that something is wrong and roughly where, then use traces to find out which tenant and which
+call.
+
+Set `--tracing-sampler-type=always_on` while you are learning, and nowhere else. The default is
+`traceidratio` with `tracing-sampler-ratio=1.0`, and that ratio is a **runtime** option, so you
+can dial it down without rebuilding. Avoid `parentbased_traceidratio` on an internet-facing
+server: the caller controls the trace header, which means the caller controls your sampling
+rate.
+
+## Exemplars: the link that is dropped before you see it
+
+Keycloak attaches an exemplar to its counters. Fetch `/metrics` with `curl` and no `Accept`
+header and every sample carries one:
+
+```text
+keycloak_user_events_total{...,event="login",realm="demo"} 31.0 # {span_id="412e1e3f...",trace_id="5dd9b25abf6fff7f475e3828813b328e"} 1.0 1798444585.022
+```
+
+An exemplar is a trace ID stapled to a data point. Given a Prometheus datasource with an
+exemplar link configured, Grafana draws them as clickable dots on the graph that open the
+trace — the metric-to-trace jump that makes all three tools worth running together.
+
+With a default Prometheus scrape config, you will never see one. Prometheus 3.6.0 sends:
+
+```text
+Accept: application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.6,
+        application/openmetrics-text;version=0.0.1;q=0.5,
+        text/plain;version=1.0.0;escaping=allow-utf-8;q=0.4,
+        text/plain;version=0.0.4;q=0.3,*/*;q=0.2
+```
+
+OpenMetrics is first and has the highest q-value. Keycloak 26.8.4 answers that header with:
+
+```text
+Content-Type: text/plain; version=0.0.4; charset=utf-8
+```
+
+The Prometheus text exposition format has no syntax for exemplars, so they are stripped at the
+source. Nothing logs a warning. `query_exemplars` returns an empty list and the Grafana dots
+never appear, and it reads exactly like a Grafana configuration problem.
+
+Pin the protocol in the scrape config and the whole chain works:
+
+```yaml
+scrape_protocols: [OpenMetricsText1.0.0]
+```
+
+With that one line — and `--enable-feature=exemplar-storage` on the Prometheus server —
+`query_exemplars` went from 0 series to 5, each carrying a real trace ID. Taking the most
+recent one from `keycloak_credentials_password_hashing_validations_total` and looking it up:
+
+```bash
+$ curl -s "http://localhost:16686/api/traces/e55c108b9f05188a6b4546ca6e1c2aa6" | ...
+found in jaeger: True | spans: 26
+root: POST /realms/{realm}/protocol/{protocol}/token dur_ms 37.0
+```
+
+Metric, to exemplar, to trace, to the Argon2 span. That is the payoff, and it costs one line of
+YAML that no guide mentions.
+
+## What this costs you
+
+Metrics are not free, and the HTTP histogram is most of the bill. Same image, same traffic
+script, counting non-comment lines in a single `/metrics` response:
+
+| Configuration | HTTP series | Samples per scrape | Payload |
+| --- | --- | --- | --- |
+| `--metrics-enabled=true` | 9 | 965 | 126 KB |
+| … plus `--http-metrics-histograms-enabled=true` | 10 | 1,660 | 227 KB |
+
+690 of those extra samples are `http_server_requests_seconds_bucket`: **69 buckets for every
+`(method, outcome, status, uri)` combination**, and that test server had ten combinations. A real deployment has more endpoints and more status codes, and the bucket count
+multiplies against all of them. For scale, Infinispan's `vendor_*` family contributed 598
+samples and the entire JVM family 65.
+
+And the option that looks like the fix is not one. `http-metrics-slos` **adds** buckets, it does
+not replace them:
+
+```bash
+--http-metrics-histograms-enabled=true --http-metrics-slos=25,50,100,250,500,1000,2500
+```
+
+gave 76 distinct `le` values per series: the 69 defaults, plus the 7 asked for. If your goal is
+an SLO burn-rate query, that is correct and you want it. If your goal was to cut cardinality,
+you just made it worse — turn histograms off and alert on `_count` and `_sum`, which still give
+you rate, error ratio and a mean.
+
+## What breaks, and what it looks like
+
+- **Every dashboard panel is empty.** The scrape has no `namespace` / `container` / `pod`
+  labels. Not an error anywhere.
+- **The dashboards appear in the list but no panel has a datasource.** They were
+  file-provisioned without rewriting the `${DS_PROMETHEUS}` placeholder.
+- **Only the CPU panels are empty.** Expected outside Kubernetes — those read cAdvisor and
+  kube-state-metrics.
+- **The failure-ratio alert never fires.** The realm has never recorded a failed login, so the
+  series does not exist and the comparison has nothing to evaluate.
+- **The error SLI is flat during an incident.** The incident is 4xx. Only 5xx reaches that
+  panel.
+- **No exemplar dots in Grafana.** Content negotiation dropped to the Prometheus text format;
+  set `scrape_protocols`.
+- **`/metrics` returns 404.** You are on 8080. It is on 9000.
+- **Metrics vanished after a rebuild.** `metrics-enabled` is build-time; an `--optimized` image
+  built without it has no endpoint, whatever you pass at start.
+- **Prometheus memory climbs after enabling histograms.** 69 buckets per endpoint-status
+  combination. See the table above.
+
+## Next steps
+
+- [Keycloak sizing: how much CPU, RAM and database?](/blog/keycloak-sizing-guide) — where the
+  74% hashing figure turns into a machine size.
+- [Deploy Keycloak on Kubernetes with the Operator](/tutorials/operations/kubernetes-operator/)
+  — where the `namespace`, `container` and `pod` labels come for free.
+- [Upgrade Keycloak safely](/tutorials/operations/upgrading/) — metric names and feature
+  defaults move between versions, as the `user-event-metrics` flag above shows.
+- [Configure Keycloak behind a reverse proxy](/tutorials/operations/reverse-proxy/) — keep port
+  9000 off the proxy.
+- [Send Keycloak events to your SIEM](/blog/keycloak-events-siem-export) — the audit half, which
+  counters cannot do.
+- More [Keycloak tutorials](/tutorials/).
+- Official reference:
+  [Enabling Keycloak Metrics](https://www.keycloak.org/observability/configuration-metrics),
+  [event metrics](https://www.keycloak.org/observability/event-metrics),
+  [Grafana dashboards](https://www.keycloak.org/observability/grafana-dashboards) and
+  [tracing](https://www.keycloak.org/observability/tracing).
+
+<ProductionNote />

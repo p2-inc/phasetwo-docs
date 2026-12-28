@@ -286,8 +286,11 @@ console and into a repository, and getting your data back out again:
 8. [Upgrade Keycloak safely](/tutorials/operations/upgrading/) — the check that tells you
    whether you need downtime, what the schema migration deletes, and why putting the old
    image back is not a rollback
+9. [Monitor Keycloak with Prometheus, Grafana, OpenTelemetry](/tutorials/operations/observability/)
+   — the scrape config the official dashboards need, why the error panel is blank during a
+   brute-force attack, and what the histograms cost you
 
-Sizing and observability build on the same track. *(Coming soon.)*
+Sizing builds on the same track. *(Coming soon.)*
 
 ## A note on scope
 
