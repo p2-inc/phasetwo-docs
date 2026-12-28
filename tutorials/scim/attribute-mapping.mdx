@@ -1,0 +1,636 @@
+---
+id: attribute-mapping
+title: "Keycloak SCIM Attribute Mapping: What Your IdP Sends"
+description: Keycloak keeps 5 of the 22 attributes a typical IdP sends over SCIM. Map the rest with user profile annotations, and the four rules that bite. Tested on 26.8.4.
+keywords:
+  - keycloak scim attribute mapping
+  - scim attribute mapping
+  - keycloak scim custom attributes
+  - scim enterprise user extension
+  - keycloak scim externalid
+  - keycloak scim user profile
+difficulty: intermediate
+time: 45 minutes
+keycloak_version: "26.8.4"
+prerequisites:
+  - Docker
+  - A realm with the SCIM API enabled and a service-account client
+  - Comfort with `curl` and `jq`
+---
+
+import ProductionNote from "@site/src/components/ProductionNote";
+
+# Keycloak SCIM Attribute Mapping: What Your IdP Sends
+
+Point Okta, Entra ID or any other provisioning connector at Keycloak's SCIM endpoint and it
+will send a full user record. Keycloak stores **five attributes** of it:
+
+`userName` · `name.givenName` · `name.familyName` · `emails` · `active`
+
+Everything else — `title`, `externalId`, `department`, `employeeNumber`, `manager`,
+`phoneNumbers` — is accepted, answered with `201 Created`, and discarded. Nothing fails,
+nothing warns, and the connector's own dashboard reports a clean sync. To keep an attribute
+you must **create a user profile attribute and annotate it with the SCIM path it maps to**;
+there is no global switch that does it for you.
+
+This page measures exactly what survives a stock realm, maps the rest, and then covers the
+four behaviours that will corrupt a directory if you do not know about them: which email
+Keycloak picks, why `externalId` is not unique, why `PUT` never clears a value, and why
+attribute permissions silently make a field read-only while schema discovery still calls it
+writable.
+
+:::info Tested against
+Keycloak **26.8.4** in a container (`quay.io/keycloak/keycloak:26.8.4 start-dev`). Every
+command and every response below was run against that version on 2026-12-28. SCIM was
+promoted from preview to **supported** in 26.8.0, but the `scim-api` feature is still off by
+default and the realm toggle is still separate.
+:::
+
+## What you'll build
+
+A realm whose SCIM endpoint accepts and stores a realistic enterprise user record — core
+attributes, the Enterprise User extension, and `externalId` — and emits two of those
+attributes as token claims an application can actually read. You end with a reference table
+of what maps, what cannot, and what to do about the gap.
+
+## Prerequisites
+
+This page starts where
+[Keycloak SCIM API: enable it and connect a client](/tutorials/scim/getting-started/) ends.
+You need a running server with the feature on, a realm with SCIM enabled, and a
+service-account client holding `manage-users` and an audience mapper. If you have not done
+that, do it first — none of this works without it.
+
+```bash
+docker run -d --name kc -p 127.0.0.1:8080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+  -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+  -e KC_HOSTNAME=http://localhost:8080 \
+  quay.io/keycloak/keycloak:26.8.4 start-dev --features=scim-api
+```
+
+```bash
+kcadm() { docker exec -i kc /opt/keycloak/bin/kcadm.sh "$@"; }
+
+kcadm config credentials --server http://localhost:8080 \
+  --realm master --user admin --password admin
+kcadm create realms -s realm=scimmap -s enabled=true -s scimApiEnabled=true
+```
+
+Create the client exactly as the previous tutorial describes, then:
+
+```bash
+export BASE=http://localhost:8080/realms/scimmap/scim/v2
+export TOKEN=$(curl -s -X POST \
+  http://localhost:8080/realms/scimmap/protocol/openid-connect/token \
+  -d grant_type=client_credentials -d client_id=scim-client \
+  -d client_secret=scim-secret | jq -r .access_token)
+```
+
+## Step 1 — Measure what a stock realm keeps
+
+Save a user record shaped the way a provisioning connector actually sends one. This carries
+22 attributes: core, the Enterprise User extension, and `externalId`.
+
+```bash
+cat > idp-user.json <<'EOF'
+{
+  "schemas": [
+    "urn:ietf:params:scim:schemas:core:2.0:User",
+    "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+  ],
+  "externalId": "00u1a2b3c4d5e6f7g8h9",
+  "userName": "awalsh",
+  "active": true,
+  "displayName": "Ann Walsh",
+  "nickName": "Annie",
+  "title": "Staff Engineer",
+  "userType": "Employee",
+  "preferredLanguage": "en-GB",
+  "timezone": "Europe/London",
+  "name": {
+    "givenName": "Ann",
+    "familyName": "Walsh",
+    "middleName": "Marie",
+    "honorificPrefix": "Dr."
+  },
+  "emails": [{ "value": "ann.walsh@example.com", "type": "work", "primary": true }],
+  "phoneNumbers": [{ "value": "+44 20 7946 0123", "type": "work" }],
+  "addresses": [{ "streetAddress": "2 Leman St", "locality": "London", "country": "GB" }],
+  "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+    "employeeNumber": "E-10432",
+    "costCenter": "EMEA-4015",
+    "organization": "Example Ltd",
+    "division": "Platform",
+    "department": "Identity",
+    "manager": { "value": "00u9z8y7x6", "displayName": "Jon Pike" }
+  }
+}
+EOF
+
+curl -s -X POST "$BASE/Users" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/scim+json" \
+  --data-binary @idp-user.json
+```
+
+`201 Created`, and this is the whole of what came back:
+
+```json
+{
+  "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+  "id": "a7746806-ffcc-4abb-9716-b5a0a67f5ac7",
+  "meta": { "resourceType": "User", "created": "2026-12-28T07:40:19.743Z", "...": "..." },
+  "userName": "awalsh",
+  "name": { "formatted": "Ann Walsh", "familyName": "Walsh", "givenName": "Ann" },
+  "active": true,
+  "emails": [{ "value": "ann.walsh@example.com", "type": "work", "primary": true }]
+}
+```
+
+Note what is missing from the response `schemas` array: the enterprise extension URN you sent
+is not echoed back. Confirm against storage rather than trusting the response:
+
+```bash
+kcadm get users -r scimmap -q username=awalsh \
+  --fields username,firstName,lastName,email,enabled,attributes
+```
+
+```json
+[ { "username": "awalsh", "firstName": "Ann", "lastName": "Walsh",
+    "email": "ann.walsh@example.com", "enabled": true } ]
+```
+
+No `attributes` key at all. **Twenty-two attributes in, five stored, status 201.** A
+connector has no way to detect this: SCIM allows a server to ignore attributes it does not
+support, and Keycloak exercises that latitude silently. The same is true of a schema URN that
+does not exist and a field name you invented — both are accepted without comment.
+
+## What Keycloak maps without being asked
+
+These are wired to the built-in user model and need no configuration:
+
+| Keycloak | SCIM attribute | Notes |
+|---|---|---|
+| `username` | `userName` | Uniqueness enforced; duplicate create returns `409` |
+| `firstName` | `name.givenName` | |
+| `lastName` | `name.familyName` | |
+| — | `name.formatted` | Generated from the parts, read-only |
+| `email` | `emails` | Single value behind a multivalued facade — see below |
+| `enabled` | `active` | Omit it on create and the user is created **disabled** |
+| `createdTimestamp` | `meta.created` | Read-only |
+| `locale` | `locale` | **Only when internationalization is enabled on the realm.** Off by default, and then the attribute vanishes with no error |
+
+Everything outside that table is your job.
+
+## Step 2 — Map the rest
+
+A mapping is a user profile attribute carrying the annotation
+`kc.scim.schema.attribute`, whose value is the SCIM path. Core paths are bare
+(`title`, `name.middleName`); extension paths are URN-prefixed.
+
+```bash
+kcadm get users/profile -r scimmap > up.json
+
+E=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User
+
+add() {   # add <user-profile attribute> <SCIM attribute path>
+  jq --arg n "$1" --arg s "$2" '.attributes += [{
+      name: $n, displayName: $n,
+      permissions: { view: ["admin"], edit: ["admin"] },
+      annotations: { "kc.scim.schema.attribute": $s },
+      multivalued: false
+    }]' up.json > up.tmp && mv up.tmp up.json
+}
+
+add externalId        externalId
+add middleName        name.middleName
+add honorificPrefix   name.honorificPrefix
+add displayName       displayName
+add nickName          nickName
+add title             title
+add userType          userType
+add preferredLanguage preferredLanguage
+add timezone          timezone
+add employeeNumber    "$E:employeeNumber"
+add costCenter        "$E:costCenter"
+add organization      "$E:organization"
+add division          "$E:division"
+add department        "$E:department"
+add manager           "$E:manager.value"
+add managerName       "$E:manager.displayName"
+
+docker cp up.json kc:/tmp/up.json
+kcadm update users/profile -r scimmap -f /tmp/up.json
+```
+
+Three things in that script are load-bearing:
+
+- **`permissions.view` must include `admin`** or the attribute is invisible to SCIM, and
+  **`permissions.edit` must include `admin`** or SCIM cannot write it. Neither failure
+  produces an error. The next section measures both.
+- **A complex attribute is mapped one sub-attribute at a time.** `manager` becomes two
+  user profile attributes, one for `manager.value` and one for `manager.displayName`.
+- **The user profile attribute name is yours to choose.** `managerName` → `manager.displayName`
+  is fine. The annotation is the only thing that matters, and the name you pick is what a
+  protocol mapper will reference later.
+
+In the admin console the same thing is **Realm settings → User profile → Create attribute**,
+with the SCIM path set in the **SCIM** section.
+
+Now send the identical record again, as a new user:
+
+```bash
+jq '.userName="bwalsh" | .name.givenName="Ben" | .displayName="Ben Walsh"
+    | .emails[0].value="ben.walsh@example.com"
+    | .externalId="00u9f8e7d6c5b4a3"' idp-user.json > idp-user2.json
+
+curl -s -X POST "$BASE/Users" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/scim+json" --data-binary @idp-user2.json
+```
+
+```json
+{
+  "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User",
+              "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"],
+  "externalId": "00u9f8e7d6c5b4a3",
+  "userName": "bwalsh",
+  "name": { "formatted": "Dr. Ben Marie Walsh", "familyName": "Walsh",
+            "givenName": "Ben", "middleName": "Marie", "honorificPrefix": "Dr." },
+  "displayName": "Ben Walsh",
+  "nickName": "Annie",
+  "title": "Staff Engineer",
+  "userType": "Employee",
+  "preferredLanguage": "en-GB",
+  "timezone": "Europe/London",
+  "active": true,
+  "emails": [{ "value": "ben.walsh@example.com", "type": "work", "primary": true }],
+  "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+    "employeeNumber": "E-10432", "costCenter": "EMEA-4015",
+    "organization": "Example Ltd", "division": "Platform",
+    "department": "Identity",
+    "manager": { "value": "00u9z8y7x6", "displayName": "Jon Pike" }
+  }
+}
+```
+
+**Twenty of twenty-two.** The extension URN is now echoed in `schemas`, the mapped attributes
+round-trip, and `/Schemas` advertises them to any client that asks:
+
+```bash
+curl -s "$BASE/Schemas" -H "Authorization: Bearer $TOKEN" | jq -r '.Resources[].id'
+```
+
+```
+urn:ietf:params:scim:schemas:core:2.0:Group
+urn:ietf:params:scim:schemas:core:2.0:User
+urn:ietf:params:scim:schemas:extension:enterprise:2.0:User
+```
+
+Mapped attributes are filterable, which is what makes reconciliation possible:
+
+```bash
+curl -s -G "$BASE/Users" -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "filter=$E:department eq \"Identity\"" | jq '.totalResults'
+```
+
+```
+1
+```
+
+`manager.value` is stored verbatim and **not checked against anything** — `00u9z8y7x6` is not
+a Keycloak user id and Keycloak does not care. If you want manager references to resolve,
+your connector has to send Keycloak ids, and it almost certainly sends its own.
+
+## The two you cannot map: `phoneNumbers` and `addresses`
+
+These are the two that come back to bite, because they are core SCIM attributes that every
+connector sends and the user profile will happily accept a mapping for:
+
+```bash
+# accepted by the user profile, and does nothing at all
+add phoneNumber "phoneNumbers.value"
+```
+
+The profile update succeeds. The value is never stored and never returned. Keycloak's core
+User schema does not define `phoneNumbers`, `addresses`, `ims`, `photos`, `entitlements`,
+`roles` or `x509Certificates`, and a mapping onto a path the schema does not define is a
+no-op rather than an error.
+
+Reaching for `unmanagedAttributePolicy` does not help either — that is the escape hatch for
+the Admin API, not for SCIM:
+
+```bash
+jq '.unmanagedAttributePolicy="ENABLED"' up.json > up.tmp && mv up.tmp up.json
+docker cp up.json kc:/tmp/up.json && kcadm update users/profile -r scimmap -f /tmp/up.json
+```
+
+A `POST` carrying `phoneNumbers` and `profileUrl` still returns `201`, and still stores
+nothing:
+
+```json
+{ "phoneNumbers": null, "profileUrl": null }
+```
+
+The only route is a **custom schema extension** under your own URN, which does work:
+
+```bash
+add workPhone "urn:example:params:scim:schemas:extension:hr:1.0:User:workPhone"
+```
+
+```json
+{ "urn:example:params:scim:schemas:extension:hr:1.0:User": { "workPhone": "+44 20 7946 0123" } }
+```
+
+Be honest about what that buys you. It is a real, discoverable extension — and your IdP has
+to be configured to send a non-standard URN instead of the standard `phoneNumbers` attribute
+it sends by default. Most connectors can do that; none do it without being told. **Decide
+before go-live whether phone numbers matter**, because retrofitting the mapping does not
+backfill anyone already provisioned.
+
+## Permissions decide visibility and mutability — silently
+
+The `permissions` block on each user profile attribute is the access-control layer for SCIM
+too, and all three outcomes are quiet. Three attributes, identical except for permissions:
+
+| Attribute | `view` | `edit` | What SCIM does |
+|---|---|---|---|
+| `workPhone` | `[admin]` | `[admin]` | Readable and writable |
+| `badgeId` | `[admin]` | `[]` | **Writes ignored**, value returned on read |
+| `hrNote` | `[]` | `[]` | Invisible — absent from reads, from `/Schemas`, and unusable in a filter |
+
+Sending all three on one create:
+
+```json
+{ "urn:example:params:scim:schemas:extension:hr:1.0:User": { "workPhone": "+44 20 7946 0123" } }
+```
+
+`201`, and only `workPhone` landed. An explicit `PATCH` of `badgeId` afterwards also returns
+`200` with the old value and changes nothing — which is what
+[RFC 7644 §3.5.1](https://datatracker.ietf.org/doc/html/rfc7644#section-3.5.1) requires for a
+read-only attribute, so the behaviour is correct.
+
+**Discovery, however, is not.** Ask `/Schemas` what it thinks `badgeId` is:
+
+```json
+{ "name": "badgeId", "mutability": "readWrite", "returned": "default" }
+```
+
+An attribute that silently discards every write is advertised as `readWrite`. A client that
+reads the schema to decide what it is allowed to push will be misled, and will keep pushing.
+`hrNote` is handled correctly — no view permission, absent from discovery entirely — so the
+gap is specifically the view-without-edit case. **Give every attribute you expect an IdP to
+write both `view` and `edit` for `admin`, and treat read-only mappings as something you have
+decided to maintain by hand.**
+
+## Which email you get is not the one marked `primary`
+
+Keycloak has one `email` field and SCIM has an array. The reconciliation rule is not
+documented, and it is not what you would guess:
+
+```bash
+curl -s -X POST "$BASE/Users" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/scim+json" -d '{
+  "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+  "userName": "cwalsh", "active": true,
+  "name": { "givenName": "Cara", "familyName": "Walsh" },
+  "emails": [
+    { "value": "cara.walsh@example.com", "type": "work", "primary": true },
+    { "value": "cara@gmail.example",     "type": "home", "primary": false }
+  ]
+}'
+```
+
+```json
+{ "emails": [{ "value": "cara@gmail.example", "type": "work", "primary": true }] }
+```
+
+The work address, explicitly flagged `primary: true` and sent first, is gone. **The last
+entry in the array wins**, regardless of `type` and regardless of `primary` — and it is then
+relabelled `"type": "work", "primary": true` on the way out, so the response looks like the
+right answer. Confirmed across four orderings: a single `home` address, two untyped
+addresses, `home` then `other`, and two `work` addresses all resolve to the last element.
+
+This is the finding on this page most likely to cause real damage. Keycloak's `email` is
+where account verification and password-reset mail goes, and it is a login identifier when
+the realm is configured that way. A connector that appends personal addresses after work
+addresses will quietly route both to the wrong inbox:
+
+```bash
+kcadm get users -r scimmap -q username=cwalsh --fields username,email
+```
+
+```json
+[ { "username": "cwalsh", "email": "cara@gmail.example" } ]
+```
+
+**Send exactly one email in the array.** If the connector will not do that, order it so the
+address you want is last, and verify with the Admin API rather than the SCIM response.
+
+## `externalId` is not unique, and nothing will tell you
+
+`externalId` is how a connector remembers which Keycloak user is which of its own records, so
+duplicates break reconciliation outright. Create a second user with an `externalId` that is
+already in use:
+
+```bash
+curl -s -G "$BASE/Users" -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'filter=externalId eq "00u9f8e7d6c5b4a3"' \
+  | jq -c '{totalResults, userNames: [.Resources[].userName]}'
+```
+
+```json
+{"totalResults":2,"userNames":["bwalsh","bwalsh-dup"]}
+```
+
+`201`, twice. The schema is at least honest about it — `userName` reports
+`"uniqueness": "server"` and `externalId` reports `"uniqueness": "none"` — and there is no
+uniqueness validator among the built-in user profile validators, so you cannot add the
+constraint declaratively. The duplicate is prevented by the connector or not at all. If you
+run a reconciliation job of your own, **make a duplicate `externalId` a hard failure in it**,
+because the next sync will pick one of the two arbitrarily.
+
+## `PUT` does not clear an attribute. `PATCH` does.
+
+A `PUT` is supposed to replace the resource, so a mapped attribute omitted from the body
+should be cleared. The response says it was:
+
+```bash
+BID=$(curl -s -G "$BASE/Users" -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'filter=userName eq "bwalsh"' | jq -r '.Resources[0].id')
+
+curl -s -X PUT "$BASE/Users/$BID" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/scim+json" -d '{
+  "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+  "userName": "bwalsh", "active": true,
+  "name": { "givenName": "Ben", "familyName": "Walsh" },
+  "emails": [{ "value": "ben.walsh@example.com", "primary": true }]
+}'
+```
+
+```json
+{ "title": "absent", "department": "absent" }
+```
+
+A fresh `GET` of the same user, one second later:
+
+```json
+{ "title": "Staff Engineer", "department": "Identity" }
+```
+
+Both values survived. The `PUT` response is the unreliable party, not the store — the same
+shape of problem as the `emails` behaviour on `PUT`, applied to every mapped attribute. An
+employee who moves out of a department keeps the old one, and the connector's log says the
+removal succeeded.
+
+`PATCH` with an explicit `remove` does what it says:
+
+```bash
+curl -s -X PATCH "$BASE/Users/$BID" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/scim+json" -d '{
+  "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+  "Operations": [
+    { "op": "remove",
+      "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department" }
+  ]
+}'
+```
+
+`200`, and the re-read confirms the attribute is gone. **Use `PATCH` for updates and never
+infer a deletion from a `PUT`.** Entra ID sends `PATCH` for everything; Okta can be
+configured either way, and this is a reason to prefer `PATCH`. After any `PUT`, re-read the
+user if you care what it now holds.
+
+## Make a missing attribute fail loudly
+
+Everything above is silent by default. The user profile is also the one place you can make it
+noisy, and on an attribute your business depends on that is worth doing. Mark it `required`
+for `admin` and give it a controlled vocabulary:
+
+```bash
+jq '(.attributes[] | select(.name=="department")) +=
+      { required: { roles: ["admin"] },
+        validations: { options: { options: ["Identity","Platform","Security"] } } }' \
+  up.json > up.tmp && mv up.tmp up.json
+docker cp up.json kc:/tmp/up.json && kcadm update users/profile -r scimmap -f /tmp/up.json
+```
+
+A create that omits `department` now fails instead of half-provisioning:
+
+```json
+{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],
+ "status":"400","scimType":"invalidSyntax","detail":"Please specify department."}
+```
+
+And so does one that sends a value outside the set:
+
+```json
+{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],
+ "status":"400","scimType":"invalidSyntax","detail":"department has invalid value."}
+```
+
+Use this deliberately and sparingly. It converts a silent data gap into a visible, retryable
+failure in the connector — which is the right trade for `department` or `employeeNumber`,
+and the wrong one for `nickName`, where you have just stopped every create from an IdP that
+does not happen to send it. Apply it after the mapping is working, never before.
+
+## Put the attributes where your application can read them
+
+Provisioning data that never leaves the user store has not earned its keep. The mapped
+attribute name is what a protocol mapper references, so the last step is two mappers on the
+application's client:
+
+```bash
+AID=$(kcadm get clients -r scimmap -q clientId=app --fields id --format csv --noquotes)
+
+kcadm create clients/$AID/protocol-mappers/models -r scimmap \
+  -s name=department -s protocol=openid-connect \
+  -s protocolMapper=oidc-usermodel-attribute-mapper \
+  -s 'config."user.attribute"=department' \
+  -s 'config."claim.name"=department' \
+  -s 'config."jsonType.label"=String' \
+  -s 'config."access.token.claim"=true'
+```
+
+Repeat for `employeeNumber` with `claim.name=employee_number`, then decode a token for the
+provisioned user:
+
+```json
+{
+  "preferred_username": "bwalsh",
+  "department": "Identity",
+  "employee_number": "E-10432"
+}
+```
+
+That is the full path: IdP → SCIM → user profile attribute → protocol mapper → claim. Both
+halves have to exist. A SCIM mapping with no protocol mapper stores data no application can
+see; a protocol mapper with no SCIM mapping emits an empty claim.
+[Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/)
+covers the rest of the mapper types, including what they cost in token size.
+
+## Verify the whole mapping in one pass
+
+Before you point a real connector at the realm, send its payload and diff the response
+against it. Anything in the request that is absent from the response was dropped:
+
+```bash
+jq '.userName="verify-probe" | .externalId="probe-1"
+    | .emails[0].value="probe@example.com"' idp-user.json > idp-probe.json
+
+curl -s -X POST "$BASE/Users" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/scim+json" --data-binary @idp-probe.json > created.json
+
+jq -r 'paths(scalars) | join(".")' idp-probe.json | sort > sent.txt
+jq -r 'paths(scalars) | join(".")' created.json   | sort > kept.txt
+comm -23 sent.txt kept.txt
+```
+
+```
+addresses.0.country
+addresses.0.locality
+addresses.0.streetAddress
+phoneNumbers.0.type
+phoneNumbers.0.value
+```
+
+Every line is an attribute your IdP believes it provisioned and Keycloak threw away. On this
+realm the only ones left are the two that cannot be mapped at all, which is the correct
+result — anything else in that list is a mapping you still owe. Run this again after every Keycloak upgrade — the mapping lives in realm configuration
+and the schema support lives in the server, and they move independently.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `201`, but the attribute is not in a later `GET` | No user profile attribute with a `kc.scim.schema.attribute` annotation | Add the mapping (Step 2) |
+| Attribute returned on read, writes ignored, no error | `permissions.edit` does not include `admin` | Add `admin` to `edit` |
+| Attribute never appears, and is missing from `/Schemas` | `permissions.view` does not include `admin` | Add `admin` to `view` |
+| Mapping configured, value still dropped | The path is not in Keycloak's core schema — `phoneNumbers`, `addresses`, `ims`, `photos`, `roles`, `x509Certificates` | Use a custom extension URN |
+| `locale` disappears | Internationalization is off on the realm | **Realm settings → Localization**, then re-send |
+| Wrong email on the user | Last entry in the `emails` array wins | Send one address, or order it last |
+| User provisioned but cannot log in | `active` was not sent; Keycloak defaults `enabled` to false | Send `"active": true` on create |
+| `400 "Please specify X."` | A mapped attribute is `required` in the user profile | Send it, or drop the `required` flag |
+| Department reverts after an update | The update was a `PUT` that omitted it | Use `PATCH` with an explicit `remove` or `replace` |
+
+## Next steps
+
+- [Keycloak SCIM API: enable it and connect a client](/tutorials/scim/getting-started/) —
+  the wiring this page assumes, including the audience mapper that causes most `401`s.
+- [Keycloak SCIM filtering, pagination, and search](/tutorials/scim/filtering/) — reading
+  back what you just provisioned, and why `startIndex` paging loses users.
+- [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/) — the user
+  profile in its own right, and why `unmanagedAttributePolicy` behaves the way it does above.
+- [Keycloak protocol mappers: a complete field guide](/tutorials/clients/protocol-mappers/) —
+  getting the mapped attributes into tokens without bloating them.
+- [SCIM explained: what it is and when you need it](/blog/scim-explained/) — the standard
+  itself, and how to tell whether you need it at all.
+- [Identity and access management with Keycloak](/docs/keycloak/iam/) — where provisioning
+  sits relative to authentication and authorization.
+- Official reference:
+  [Mapping user attributes to SCIM schemas](https://www.keycloak.org/docs/latest/server_admin/index.html#_scim_mapping_attributes_)
+  and [RFC 7643 §4.3](https://datatracker.ietf.org/doc/html/rfc7643#section-4.3) for the
+  Enterprise User extension.
+- Clean up: `docker rm -f kc`.
+
+<ProductionNote />

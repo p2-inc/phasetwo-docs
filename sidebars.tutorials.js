@@ -109,7 +109,11 @@ module.exports = {
       type: "category",
       label: "SCIM provisioning",
       link: { type: "generated-index" },
-      items: ["scim/getting-started", "scim/filtering"],
+      items: [
+        "scim/getting-started",
+        "scim/filtering",
+        "scim/attribute-mapping",
+      ],
     },
     {
       type: "category",
