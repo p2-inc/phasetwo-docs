@@ -76,7 +76,11 @@ module.exports = {
       type: "category",
       label: "Users, profiles, and lifecycle",
       link: { type: "generated-index" },
-      items: ["users/user-profile", "users/personal-data-gdpr"],
+      items: [
+        "users/user-profile",
+        "users/application-initiated-actions",
+        "users/personal-data-gdpr",
+      ],
     },
     {
       type: "category",

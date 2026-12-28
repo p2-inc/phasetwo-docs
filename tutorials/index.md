@@ -84,6 +84,8 @@ the people who opt in, then go passwordless:
 4. [Magic link passwordless email login in Keycloak](/tutorials/authentication/magic-links/) —
    the method Keycloak does not ship, what the extension puts in the link, and the three
    defaults to change before anyone uses it
+5. [Keycloak application initiated actions (`kc_action`)](/tutorials/users/application-initiated-actions/)
+   — inviting a user to enrol from your own application instead of blocking their login
 
 Step-up authentication is next. *(Coming soon.)*
 
@@ -119,7 +121,9 @@ custom attribute goes missing:
 1. [Your first realm, client, and user](/tutorials/getting-started/first-realm-client-user/)
 2. [Keycloak managed vs unmanaged attributes](/tutorials/users/user-profile/)
 3. [Get a Keycloak token and read every claim](/tutorials/getting-started/your-first-token/)
-4. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
+4. [Keycloak application initiated actions (`kc_action`)](/tutorials/users/application-initiated-actions/)
+   — how an application asks the user to fill in or change one of those fields
+5. [What personal data Keycloak stores, and how to erase it](/tutorials/users/personal-data-gdpr/)
 
 Validators, progressive profiling and the registration form build on the second one.
 *(Coming soon.)*
