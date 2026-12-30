@@ -1,0 +1,92 @@
+---
+# Built from content-marketing updates/2026-12/ (generated.mdx + page.toml). Edit there, not here: the sync rebuilds this file.
+id: "2026-12"
+title: "Phase Two: December 2026"
+description: "Keycloak 26.8.3 and 26.8.4 closed 55 CVEs, one a critical broker account takeover. Phase Two shipped 59 extension releases; Terraform is out of experimental."
+keywords:
+  - keycloak news december 2026
+  - keycloak 26.8.3 cve
+  - keycloak 26.8.4 mfa bypass
+  - phase two release notes
+covers_from: "2026-11-29T09:11:54Z"
+covers_through: "2026-12-30T09:12:09Z"
+---
+
+# Phase Two: December 2026
+
+Phase Two shipped fifty-nine extension releases this month, and took the Terraform provider,
+the Management API and API credentials out of experimental — use them on production clusters.
+Also new: a Splunk HEC webhook format, stateless magic-link tokens, organization groups over
+SCIM, and a visual workflow builder in the admin console.
+
+Two Keycloak releases need acting on. 26.8.3 fixes 37 CVEs, one of them critical: any brokered
+account can log in as a realm admin, so upgrade now if a realm has an external identity
+provider. 26.8.4 followed with 18 more, none critical, but four of them are separate MFA and
+step-up bypasses — upgrade this week if you enforce either.
+
+## Official Keycloak
+
+- **🔐 Keycloak 26.8.3**: 37 CVEs, one of them a critical broker account takeover. Upgrade now
+  if a realm has an external identity provider. ([our write-up](/blog/keycloak-2683-released/))
+- **🔐 Keycloak 26.8.4**: 18 CVEs, four of them separate MFA and step-up bypasses. Upgrade this
+  week if you enforce either. ([our write-up](/blog/keycloak-2684-released/))
+
+## Phase Two open source releases
+
+- **🏛️ Organizations v0.217**: switching organization issues the token on the caller's own
+  session, service accounts are out of the member count, and delegated organization admins
+  lose their realm-wide reach. ([docs](/extensions/organizations/))
+- **🪝 Events and webhooks v0.76**: a Splunk HEC payload format, opt-in batching with its own
+  metrics, and an outbound HTTP client with timeouts, no redirects and destination address
+  filtering. ([docs](/extensions/events/))
+- **🔗 Magic links v0.108**: stateless encrypted login tokens with a maximum use count and
+  optional client binding, capped email OTP resends, and passive `prompt=none` requests that
+  no longer send mail. ([docs](/extensions/magic-link/))
+- **🎨 Themes v0.110**: a visual workflow builder on the workflow details page, the Edge admin
+  console style with ⌘K quick find, and email text edited as fields rather than raw templates.
+  ([docs](/extensions/themes/))
+- **📇 SCIM server v1.10.0.2**: a SCIM create can adopt the user an identity provider already
+  made, and the organization endpoint serves organization groups.
+  ([docs](/docs/organizations/))
+- **🔑 KMS key provider v0.7**: static credentials are now one of the options, so rotating them
+  is a single restart. ([repo](https://github.com/p2-inc/keycloak-kms))
+- **🔄 Keycloak 26.8.3 bumps**: the IdP wizard (v0.68), admin portal (v0.68) and atomic auth
+  flows (v0.7) shipped nothing else. ([all extensions](/extensions/))
+
+## Phase Two hosting
+
+- **🛠️ The Terraform provider and Management API are supported for production**: the
+  experimental notices are gone from the docs and the console's API Credentials tab, and the
+  provider is `1.0.0` — same code as `0.1.2`, so moving over is one line.
+  ([what changed](/blog/terraform-provider-generally-available/))
+
+## New reading
+
+- **📖 The NSA's post-quantum advisory**: it points away from 256-bit elliptic curves toward
+  ML-KEM and ML-DSA — where Keycloak stands, and what to change today.
+  ([read it](/blog/keycloak-post-quantum-nsa-advisory/))
+- **📖 keycloak-connect is end-of-life**: replace the Node.js adapter feature by feature with
+  oidc-spa, openid-client, UMA and back-channel logout, with tested code.
+  ([what to use instead](/blog/keycloak-nodejs-adapter-end-of-life/))
+- **📖 Running Keycloak in production**: sizing in requests per second rather than users, a
+  Docker build step that cuts startup to 5.0s, and a locked-down master realm.
+  ([sizing](/blog/keycloak-sizing-guide/) · [Docker](/blog/keycloak-docker-production/) ·
+  [master realm](/blog/keycloak-master-realm-security/))
+- **📖 Three errors, decoded**: a 431 from a token that outgrew a header limit somewhere that
+  is usually not Keycloak, "Token is not active" when the clock is off, and a realm-not-found
+  404 with two causes. ([431](/blog/keycloak-431-token-too-large/) ·
+  [token not active](/blog/keycloak-token-not-active-clock-skew/) ·
+  [realm not found](/blog/keycloak-realm-not-found/))
+- **🤖 One pass over MCP**: requiring a client role before Keycloak issues tokens to one app,
+  behind a federated IdP, configured by an agent in one pass.
+  ([how it went](/blog/keycloak-restrict-client-access-by-role-using-the-keycloak-mcp-in-one-pass/))
+- **📖 Sixteen new tutorials**: delegated administration, SCIM attribute mapping, token
+  exchange, ABAC, OID4VCI, custom authenticators, SAML, social login and reverse proxies —
+  plus what the user migration REST bridge drops. ([tutorials](/tutorials/) ·
+  [migration bridge](/blog/keycloak-user-migration-rest-bridge/))
+
+---
+
+Running Keycloak yourself and want the upgrades handled?
+[Phase Two hosts it](/hosting/dedicated-clusters/).
+Already self-hosting and want a number to call? [We support it](/support/).
