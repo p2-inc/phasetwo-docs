@@ -83,3 +83,5 @@ User-agent: YouBot
 Allow: /
 
 Sitemap: https://phasetwo.io/sitemap.xml
+
+Sitemap: https://phasetwo.io/forum/sitemap.xml

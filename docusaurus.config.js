@@ -1127,6 +1127,10 @@ module.exports = {
               label: "Youtube",
               href: "https://www.youtube.com/channel/UCUY2ZvxI0hxpTWO_8w7MjVw",
             },
+            {
+              label: "Forum Archive",
+              href: "https://phasetwo.io/forum/",
+            },
           ],
         },
         {
